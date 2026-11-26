@@ -1,0 +1,38 @@
+# Proposta de build multi-stage para o Next.js standalone na VPS.
+# CONFIRMAR a versão exata do Node usada hoje (ver "engines" em package.json,
+# se existir, ou a versão do Node no ambiente de build da Vercel) antes de
+# fixar a tag abaixo — "20-alpine" é o palpite mais provável dado
+# "@types/node": "^20" em package.json, não uma versão confirmada.
+#
+# Build pensado para rodar em CI (GitHub Actions), não na VPS — ver
+# .github/workflows/deploy-mariaflor.yml. A VPS só faz `docker pull` da
+# imagem já construída.
+
+FROM node:20-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN npm ci
+
+FROM node:20-alpine AS builder
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# next.config.ts precisa de "output: 'standalone'" — ainda NÃO está
+# configurado no projeto atual (ele hoje roda na Vercel, que não exige
+# standalone). Adicionar essa opção faz parte da Fase 3 (implementação),
+# não deste plano — está listado nos riscos/pendências abaixo.
+RUN npm run build
+
+FROM node:20-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+# sharp precisa das libs nativas do Alpine (vips) — confirmar que
+# `npm ci` já resolve o binário correto para linux/musl nesta arquitetura
+# (a VPS é amd64, então deve funcionar sem passo extra, mas validar no
+# primeiro build real antes de confiar nisso em produção).
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+
+EXPOSE 3000
+CMD ["node", "server.js"]

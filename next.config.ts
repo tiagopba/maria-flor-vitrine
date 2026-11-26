@@ -4,6 +4,10 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseHostname = supabaseUrl ? new URL(supabaseUrl).hostname : undefined;
 
 const nextConfig: NextConfig = {
+  // Só usado no build da imagem Docker da VPS (infra/mariaflor-vps/) — a
+  // Vercel ignora esta opção e usa seu próprio pipeline de build, sem
+  // nenhum efeito na vitrine em produção enquanto ela continuar lá.
+  output: "standalone",
   experimental: {
     serverActions: {
       // Faturamento e Envios envia 2 PDFs (até 2MB cada) numa Server Action —

@@ -1,0 +1,67 @@
+# Pipeline PROPOSTO — não ativo (não há segredos configurados no repo
+# ainda; este arquivo por si só não faz nada até os secrets abaixo
+# existirem no GitHub e o usuário decidir ativar). Build acontece aqui
+# (GitHub Actions), nunca na VPS, por pedido explícito do usuário.
+#
+# Secrets necessários (Settings → Secrets and variables → Actions),
+# nenhum colocado aqui: MARIAFLOR_SSH_HOST, MARIAFLOR_SSH_USER,
+# MARIAFLOR_SSH_KEY, MARIAFLOR_SSH_PORT.
+
+name: Deploy Maria Flor (VPS)
+
+on:
+  workflow_dispatch: {} # manual no início — trocar para push em main só após homologação aprovada
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Build e push da imagem Docker
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          docker build -f infra/mariaflor-vps/Dockerfile.web -t ghcr.io/${{ github.repository }}/mariaflor-web:${{ github.sha }} .
+          docker push ghcr.io/${{ github.repository }}/mariaflor-web:${{ github.sha }}
+
+  deploy:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH (pull + up + healthcheck + rollback automático)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.MARIAFLOR_SSH_HOST }}
+          username: ${{ secrets.MARIAFLOR_SSH_USER }}
+          key: ${{ secrets.MARIAFLOR_SSH_KEY }}
+          port: ${{ secrets.MARIAFLOR_SSH_PORT }}
+          script: |
+            set -e
+            cd /opt/mariaflor
+            PREVIOUS_TAG=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web || echo "")
+            echo "WEB_IMAGE_TAG=${{ github.sha }}" > .deploy.env
+            docker compose --env-file .env.mariaflor --env-file .deploy.env pull web
+            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d web
+            echo "Aguardando healthcheck..."
+            for i in $(seq 1 15); do
+              STATUS=$(docker inspect --format='{{.State.Health.Status}}' mariaflor-web || echo "starting")
+              if [ "$STATUS" = "healthy" ]; then
+                echo "OK: deploy saudável."
+                exit 0
+              fi
+              sleep 4
+            done
+            echo "FALHOU: healthcheck não ficou healthy — revertendo para $PREVIOUS_TAG"
+            docker tag "$PREVIOUS_TAG" ghcr.io/${{ github.repository }}/mariaflor-web:rollback || true
+            echo "WEB_IMAGE_TAG=rollback" > .deploy.env
+            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d web
+            exit 1

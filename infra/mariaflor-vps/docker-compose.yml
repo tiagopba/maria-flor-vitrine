@@ -1,0 +1,316 @@
+# Projeto Docker Compose INDEPENDENTE "mariaflor".
+# Não compartilha rede isolada, volumes, banco, Auth, JWT ou service keys
+# com o DeskComm. O único ponto de contato é a rede `caddy-sites` do Caddy
+# do host (igual ao mecanismo de extensão já documentado em
+# /root/DeskcommCRM/caddy-sites/README.caddy) e o próprio Docker/host.
+#
+# Imagens e variáveis cruzadas contra o docker-compose.yml e .env.example
+# OFICIAIS de github.com/supabase/supabase (docker/), e contra as versões
+# JÁ RODANDO com sucesso nesta mesma VPS para o DeskComm (docker ps real,
+# 2026-11-26) — não são placeholders.
+#
+# Serviços do stack oficial DELIBERADAMENTE CORTADOS (ver docs/vps-migration-plan.md §3):
+# Studio, Meta, Edge Functions, imgproxy (Next.js/sharp já otimiza imagem),
+# Supavisor (escala pequena, conexão direta ao Postgres é suficiente),
+# Envoy/Kong (o Caddy do host já roteia os 4 prefixos direto, sem gateway próprio).
+
+name: mariaflor
+
+networks:
+  mariaflor_net:
+    name: mariaflor_net
+    driver: bridge
+    # Rede isolada: só os serviços deste compose falam entre si aqui
+    # (db, auth, rest, storage, realtime, web). O Caddy do host NÃO está
+    # nela.
+  caddy_sites:
+    name: deskcommcrm_caddy-sites
+    external: true
+    # Rede do Caddy do host (criada pelo stack do DeskComm) — confirmada
+    # via `docker network ls` em 2026-11-26. Só os containers que o Caddy
+    # precisa alcançar por nome entram aqui também (auth, rest, storage,
+    # realtime, web) — nunca o `db`.
+
+volumes:
+  mariaflor_pgdata:
+    name: mariaflor_pgdata
+  mariaflor_storage:
+    name: mariaflor_storage
+
+x-mariaflor-env: &mariaflor-env
+  env_file:
+    - .env.mariaflor # gerado fora do git, nunca commitar — ver .env.mariaflor.example
+
+services:
+  # ── Banco ──────────────────────────────────────────────────────────────
+  db:
+    image: supabase/postgres:17.6.1.136 # mesma versão já rodando nesta VPS (DeskComm)
+    container_name: mariaflor-db
+    restart: unless-stopped
+    networks: [mariaflor_net]
+    volumes:
+      - mariaflor_pgdata:/var/lib/postgresql/data
+      # Scripts oficiais da Supabase (verbatim, ver volumes-db/). webhooks.sql
+      # é mantido mesmo sem o container de Edge Functions: roles.sql depende
+      # da role supabase_functions_admin que ele cria (erro real encontrado
+      # e corrigido ao vivo em 2026-11-26 — sem ele, roles.sql falha e o
+      # bootstrap para antes de chegar em migrations/realtime.sql). Sem
+      # logs.sql/pooler.sql — são do Logflare/Supavisor, que cortamos.
+      - ./volumes-db/webhooks.sql:/docker-entrypoint-initdb.d/init-scripts/98-webhooks.sql:ro
+      - ./volumes-db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - ./volumes-db/jwt.sql:/docker-entrypoint-initdb.d/init-scripts/99-jwt.sql:ro
+      - ./volumes-db/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXP: ${JWT_EXP}
+      # POSTGRES_USER NÃO é definido de propósito — a imagem supabase/postgres
+      # já tem seu próprio default interno (supabase_admin) para o
+      # superusuário "de boot", que os scripts realtime.sql/_supabase.sql
+      # esperam via $POSTGRES_USER. Definir "postgres" aqui sobrescreve esse
+      # default e quebra migrate.sh ("role supabase_admin does not exist") —
+      # erro real encontrado e corrigido ao vivo em 2026-11-26.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "1.0"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Sem publicar porta no host — só os outros serviços deste compose
+    # falam com ele, dentro de mariaflor_net. Nunca entra em caddy_sites.
+
+  # ── Auth (GoTrue) ──────────────────────────────────────────────────────
+  auth:
+    image: supabase/gotrue:v2.198.0
+    container_name: mariaflor-auth
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [mariaflor_net, caddy_sites]
+    <<: *mariaflor-env
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: ${SUPABASE_PUBLIC_URL}
+      GOTRUE_SITE_URL: ${SUPABASE_PUBLIC_URL}
+      GOTRUE_URI_ALLOW_LIST: ${SUPABASE_PUBLIC_URL}
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_EXP: ${JWT_EXP}
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_DISABLE_SIGNUP: "true" # só o admin cria contas — nunca signup público
+      # SMTP é OBRIGATÓRIO (não opcional): o app usa signInWithOtp de
+      # verdade em 2 fluxos (login Master, verificação de e-mail de lead —
+      # src/app/admin/login/master/actions.ts, src/lib/leads/email-otp.ts).
+      # Preencher .env.mariaflor com o provedor real antes de testar esses
+      # 2 fluxos — ver docs/vps-migration-plan.md §3.1 (decisão pendente).
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
+      GOTRUE_SMTP_HOST: ${SMTP_HOST}
+      # GoTrue faz parse de GOTRUE_SMTP_PORT como int SEMPRE, mesmo sem SMTP
+      # configurado — "" vazio quebra o boot ("converting '' to type int").
+      # Placeholder sintaticamente válido até o SMTP real entrar em
+      # .env.mariaflor (erro real encontrado e corrigido ao vivo em
+      # 2026-11-26); envio de e-mail continua falhando (não travando o
+      # processo) enquanto SMTP_HOST/USER/PASS estiverem vazios.
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS}
+      GOTRUE_SMTP_SENDER_NAME: "Maria Flor"
+      GOTRUE_MAILER_AUTOCONFIRM: "false" # com SMTP real, não precisa autoconfirmar
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+          cpus: "0.5"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # ── REST (PostgREST) ─────────────────────────────────────────────────
+  rest:
+    image: postgrest/postgrest:v14.18
+    container_name: mariaflor-rest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [mariaflor_net, caddy_sites]
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_APP_SETTINGS_JWT_EXP: ${JWT_EXP}
+      PGRST_ADMIN_SERVER_PORT: "3001"
+    command: ["postgrest"]
+    # SEM healthcheck de propósito: a imagem é distroless (sem shell, sem
+    # curl/wget/nc) e `postgrest --ready` se recusa a rodar com o
+    # PGRST_SERVER_HOST padrão (`!4`, necessário pros outros containers
+    # alcançarem "rest:3000" pelo nome) — forçar "localhost" quebraria isso
+    # (erro real encontrado ao vivo em 2026-11-26). `depends_on` dos outros
+    # serviços usa `service_started` para este, não `service_healthy`.
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+          cpus: "0.5"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # ── Storage API ──────────────────────────────────────────────────────
+  storage:
+    image: supabase/storage-api:v1.98.6
+    container_name: mariaflor-storage
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      rest:
+        condition: service_started # rest não tem healthcheck (imagem distroless, ver comentário no serviço "rest")
+    networks: [mariaflor_net, caddy_sites]
+    volumes:
+      - mariaflor_storage:/var/lib/storage
+    environment:
+      ANON_KEY: ${ANON_KEY}
+      SERVICE_KEY: ${SERVICE_ROLE_KEY}
+      AUTH_JWT_SECRET: ${JWT_SECRET}
+      DATABASE_URL: postgres://supabase_storage_admin:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      STORAGE_BACKEND: file
+      FILE_STORAGE_BACKEND_PATH: /var/lib/storage
+      FILE_SIZE_LIMIT: "52428800"
+      STORAGE_PUBLIC_URL: ${SUPABASE_PUBLIC_URL}
+      TENANT_ID: mariaflor
+      REGION: local
+      GLOBAL_S3_BUCKET: unused
+      # Sem imgproxy: a otimização de imagem já é feita pelo Next.js
+      # (sharp) no container "web" — evita duplicar esse trabalho/RAM.
+      ENABLE_IMAGE_TRANSFORMATION: "false"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 320M
+          cpus: "0.5"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # ── Realtime ──────────────────────────────────────────────────────────
+  # NÃO pode ser cortado: o painel admin usa Presence (visitantes online em
+  # tempo real, canal público "site-presence-v1", sem RLS, só anon key —
+  # src/app/admin/RealtimeVisitorsCard.tsx, src/components/layout/
+  # SitePresenceTracker.tsx).
+  realtime:
+    image: supabase/realtime:v2.174.6
+    container_name: mariaflor-realtime
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [mariaflor_net, caddy_sites]
+    environment:
+      PORT: "4000"
+      APP_NAME: realtime
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_USER: supabase_admin
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB}
+      DB_AFTER_CONNECT_QUERY: "SET search_path TO _realtime"
+      DB_ENC_KEY: ${REALTIME_DB_ENC_KEY}
+      API_JWT_SECRET: ${JWT_SECRET}
+      METRICS_JWT_SECRET: ${JWT_SECRET}
+      SECRET_KEY_BASE: ${SECRET_KEY_BASE}
+      ERL_AFLAGS: -proto_dist inet_tcp
+      SEED_SELF_HOST: "true"
+      RUN_JANITOR: "true"
+      DNS_NODES: "''"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "-sSfL",
+          "--head",
+          "-o",
+          "/dev/null",
+          "-H",
+          "Authorization: Bearer ${ANON_KEY}",
+          # SEED_SELF_HOST sempre cria o tenant com external_id fixo
+          # "realtime-dev" (confirmado ao vivo em 2026-11-26 via `select
+          # external_id from _realtime.tenants` — não é "mariaflor").
+          "http://localhost:4000/api/tenants/realtime-dev/health",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  # ── Next.js (standalone) ─────────────────────────────────────────────
+  web:
+    build:
+      context: ../../ # raiz do repo da vitrine
+      dockerfile: infra/mariaflor-vps/Dockerfile.web
+    container_name: mariaflor-web
+    restart: unless-stopped
+    depends_on:
+      auth:
+        condition: service_healthy
+      rest:
+        condition: service_started # rest não tem healthcheck (imagem distroless, ver comentário no serviço "rest")
+      storage:
+        condition: service_healthy
+    networks: [mariaflor_net, caddy_sites]
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_PUBLIC_URL}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
+      NEXT_PUBLIC_SITE_URL: ${SUPABASE_PUBLIC_URL}
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+          cpus: "1.0"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    # Sem publicar porta no host — alcançado pelo Caddy do host via
+    # caddy_sites, pelo nome "mariaflor-web" (ver Caddyfile.mariaflor.snippet).

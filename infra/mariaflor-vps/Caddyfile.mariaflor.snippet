@@ -1,0 +1,47 @@
+# Arquivo PROPOSTO para a Fase 3 (homologação) — SÓ cria o subdomínio
+# homolog-mariaflor.modamariaflor.com.br, não toca www./modamariaflor.com.br
+# (que continuam na Vercel até a Fase 4). Segue EXATAMENTE o mecanismo de
+# extensão documentado em /root/DeskcommCRM/caddy-sites/README.caddy:
+# arquivo novo em caddy-sites/, nome de serviço na rede `caddy-sites`,
+# `caddy reload` (nunca restart).
+#
+# Pré-requisito: DNS de homolog-mariaflor.modamariaflor.com.br apontando
+# para 187.53.121.88 (A record) — isso só o usuário pode fazer no painel
+# da Hostinger. Sem isso o Caddy não consegue emitir certificado ACME.
+#
+# IMPORTANTE (achado ao revisar, corrigindo o rascunho da Fase 2): o
+# basic_auth NÃO pode cobrir /auth/v1, /rest/v1, /storage/v1, /realtime/v1
+# — o SDK do Supabase no navegador não sabe mandar essas credenciais, e a
+# API ia responder 401 antes de chegar no GoTrue/PostgREST/Storage/
+# Realtime, derrubando login, dados e upload. Por isso o basic_auth está
+# só dentro do `handle` de fallback (a página em si), nunca no bloco
+# inteiro.
+
+homolog-mariaflor.modamariaflor.com.br {
+	encode gzip
+	header X-Robots-Tag "noindex, nofollow"
+
+	route {
+		handle_path /auth/v1/* {
+			reverse_proxy mariaflor-auth:9999
+		}
+		handle_path /rest/v1/* {
+			reverse_proxy mariaflor-rest:3000
+		}
+		handle_path /storage/v1/* {
+			reverse_proxy mariaflor-storage:5000
+		}
+		handle_path /realtime/v1/* {
+			reverse_proxy mariaflor-realtime:4000
+		}
+		handle {
+			# HASH_AQUI — trocar pela saída de (rode você mesmo, com a
+			# senha que quiser; eu não preciso nem devo saber a senha):
+			#   docker exec deskcommcrm-caddy-1 caddy hash-password --plaintext 'SUA_SENHA_AQUI'
+			basic_auth {
+				homolog HASH_AQUI
+			}
+			reverse_proxy mariaflor-web:3000
+		}
+	}
+}
