@@ -1,35 +1,49 @@
-# Proposta de build multi-stage para o Next.js standalone na VPS.
-# CONFIRMAR a versão exata do Node usada hoje (ver "engines" em package.json,
-# se existir, ou a versão do Node no ambiente de build da Vercel) antes de
-# fixar a tag abaixo — "20-alpine" é o palpite mais provável dado
-# "@types/node": "^20" em package.json, não uma versão confirmada.
+# Build multi-stage do Next.js standalone, pra rodar na VPS.
 #
-# Build pensado para rodar em CI (GitHub Actions), não na VPS — ver
-# .github/workflows/deploy-mariaflor.yml. A VPS só faz `docker pull` da
-# imagem já construída.
+# Node 22 (LTS atual) — sem "engines" nem .nvmrc no projeto pra confirmar
+# contra, mas compatível com Next.js 16.3.3 + React 19.2.8.
+#
+# Build feito AO VIVO NA VPS nesta rodada de homologação (não em CI) — a
+# página /busca faz geração estática que depende de alcançar o Supabase em
+# build-time, e os runners do GitHub Actions não alcançam a rede interna
+# da VPS. Decisão revista na Fase 4 — ver docs/vps-migration-plan.md.
 
-FROM node:20-alpine AS deps
+FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm ci
 
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# next.config.ts precisa de "output: 'standalone'" — ainda NÃO está
-# configurado no projeto atual (ele hoje roda na Vercel, que não exige
-# standalone). Adicionar essa opção faz parte da Fase 3 (implementação),
-# não deste plano — está listado nos riscos/pendências abaixo.
+# NEXT_PUBLIC_* precisam ser os valores REAIS em BUILD TIME (o Next.js
+# inlina essas vars no bundle do navegador, não dá pra trocar depois em
+# runtime) — vêm do docker-compose.yml (build.args).
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ENV NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
+ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+# SUPABASE_SERVICE_ROLE_KEY NUNCA é o valor real aqui — é lido só no
+# servidor (nunca entra no bundle do navegador), então o valor de runtime
+# definido em environment: no docker-compose.yml sobrescreve este
+# placeholder normalmente a cada start do container. Ele só precisa
+# existir (não-vazio) pra passar o requireEnv() de
+# src/lib/supabase/env.ts durante a geração estática das páginas públicas
+# — essas chamadas já degradam sozinhas pros valores padrão quando o
+# Supabase responde com erro de autenticação (src/lib/site-settings/
+# institutional.ts e afins), então um valor inválido aqui é seguro e
+# nunca fica gravado em lugar nenhum da imagem final.
+ARG SUPABASE_SERVICE_ROLE_KEY=build-time-placeholder-not-a-real-key
+ENV SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
 RUN npm run build
 
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
-# sharp precisa das libs nativas do Alpine (vips) — confirmar que
-# `npm ci` já resolve o binário correto para linux/musl nesta arquitetura
-# (a VPS é amd64, então deve funcionar sem passo extra, mas validar no
-# primeiro build real antes de confiar nisso em produção).
+# sharp: a imagem Alpine (musl) baixa o binário nativo certo via npm ci
+# acima — validar no primeiro build real (log do npm ci) antes de confiar
+# nisso sem checar.
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static

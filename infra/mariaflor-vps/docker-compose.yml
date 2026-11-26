@@ -178,6 +178,41 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # ── Verificação externa do REST ──────────────────────────────────────
+  # O rest não tem healthcheck próprio (ver acima) — em vez de mascarar
+  # isso, um sidecar minúsculo e dedicado verifica de FORA, de verdade:
+  # expõe o próprio status em /tmp/healthy pro `docker compose ps` mostrar
+  # saudável/não, sem depender do estado interno do container do rest.
+  rest-healthcheck:
+    image: curlimages/curl:8.11.0
+    container_name: mariaflor-rest-healthcheck
+    restart: unless-stopped
+    depends_on:
+      rest:
+        condition: service_started
+    networks: [mariaflor_net]
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        while true; do
+          if curl -sf -o /dev/null http://rest:3000/; then touch /tmp/healthy; else rm -f /tmp/healthy; fi
+          sleep 10
+        done
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+          cpus: "0.1"
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
   # ── Storage API ──────────────────────────────────────────────────────
   storage:
     image: supabase/storage-api:v1.98.6
@@ -281,8 +316,16 @@ services:
   # ── Next.js (standalone) ─────────────────────────────────────────────
   web:
     build:
-      context: ../../ # raiz do repo da vitrine
-      dockerfile: infra/mariaflor-vps/Dockerfile.web
+      # Código-fonte copiado para ./app (irmão deste docker-compose.yml na
+      # VPS) — build feito ao vivo na VPS nesta rodada de homologação (não
+      # via GitHub Actions ainda), porque /busca faz geração estática que
+      # precisa de um Supabase alcançável em build-time, e os runners do
+      # GitHub não alcançam a rede interna da VPS. Decisão revista na
+      # Fase 4 (CI/CD definitivo) — ver docs/vps-migration-plan.md.
+      context: ./app
+      args:
+        NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_PUBLIC_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY}
     container_name: mariaflor-web
     restart: unless-stopped
     depends_on:

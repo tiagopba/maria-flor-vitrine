@@ -1,25 +1,44 @@
 # Arquivo PROPOSTO para a Fase 3 (homologação) — SÓ cria o subdomínio
 # homolog-mariaflor.modamariaflor.com.br, não toca www./modamariaflor.com.br
 # (que continuam na Vercel até a Fase 4). Segue EXATAMENTE o mecanismo de
-# extensão documentado em /root/DeskcommCRM/caddy-sites/README.caddy:
-# arquivo novo em caddy-sites/, nome de serviço na rede `caddy-sites`,
-# `caddy reload` (nunca restart).
+# extensão documentado em /root/DeskcommCRM/caddy-sites/README.caddy.
 #
 # Pré-requisito: DNS de homolog-mariaflor.modamariaflor.com.br apontando
-# para 187.53.121.88 (A record) — isso só o usuário pode fazer no painel
+# para 187.53.121.88 (A record) — só o usuário pode fazer isso no painel
 # da Hostinger. Sem isso o Caddy não consegue emitir certificado ACME.
 #
-# IMPORTANTE (achado ao revisar, corrigindo o rascunho da Fase 2): o
-# basic_auth NÃO pode cobrir /auth/v1, /rest/v1, /storage/v1, /realtime/v1
-# — o SDK do Supabase no navegador não sabe mandar essas credenciais, e a
-# API ia responder 401 antes de chegar no GoTrue/PostgREST/Storage/
-# Realtime, derrubando login, dados e upload. Por isso o basic_auth está
-# só dentro do `handle` de fallback (a página em si), nunca no bloco
-# inteiro.
+# CORREÇÃO sobre redes (ponto 2 da revisão do usuário): os containers
+# mariaflor-auth/rest/storage/realtime/web JÁ entram automaticamente na
+# rede `deskcommcrm_caddy-sites` via `networks:` no docker-compose.yml —
+# confirmado ao vivo (`docker inspect mariaflor-auth` mostra as duas
+# redes). NENHUM `docker network connect` manual é necessário aqui: o
+# Compose já resolve isso de forma declarativa, e persiste a cada
+# `docker compose up` desta pasta (sem o erro de "só 1 container por
+# execução" nem o `2>/dev/null || true` que mascarava problema — removidos
+# nesta versão).
+#
+# SEGURANÇA (ponto 3 da revisão): basic_auth sozinho só protegia a página
+# web — as 4 rotas de API (/auth/v1, /rest/v1, /storage/v1, /realtime/v1)
+# ficavam abertas pra internet inteira, protegidas só pela ANON_KEY (que é
+# pública por design no modelo Supabase, igual produção) e pelas policies
+# RLS (que ainda não existem neste banco — as 51 migrations não foram
+# aplicadas). Por isso o domínio inteiro agora é restrito por IP de
+# origem ANTES de qualquer reverse_proxy — é checado na camada de
+# conexão, nunca olha Authorization/Bearer, então não interfere em JWT
+# nem quebra o upgrade de WebSocket do Realtime.
+#
+# SUBSTITUIR ##SEUS_IPS_AQUI## pelos IPs públicos de onde você vai testar
+# (o seu e, se precisar, o do escritório) — me diga quais e eu atualizo.
+# Sem isso preenchido, ninguém consegue acessar nem pra testar.
 
 homolog-mariaflor.modamariaflor.com.br {
 	encode gzip
 	header X-Robots-Tag "noindex, nofollow"
+
+	# Fora da lista de IPs: 403 antes de qualquer reverse_proxy — nenhum
+	# auth/rest/storage/realtime/web é alcançável de fora dela.
+	@bloqueado not remote_ip ##SEUS_IPS_AQUI##
+	respond @bloqueado 403
 
 	route {
 		handle_path /auth/v1/* {
@@ -35,8 +54,10 @@ homolog-mariaflor.modamariaflor.com.br {
 			reverse_proxy mariaflor-realtime:4000
 		}
 		handle {
-			# HASH_AQUI — trocar pela saída de (rode você mesmo, com a
-			# senha que quiser; eu não preciso nem devo saber a senha):
+			# Segunda camada, só na página (defesa em profundidade, não
+			# substitui o remote_ip acima). HASH_AQUI — trocar pela saída
+			# de (rode você mesmo, com a senha que quiser; eu não preciso
+			# nem devo saber a senha):
 			#   docker exec deskcommcrm-caddy-1 caddy hash-password --plaintext 'SUA_SENHA_AQUI'
 			basic_auth {
 				homolog HASH_AQUI
