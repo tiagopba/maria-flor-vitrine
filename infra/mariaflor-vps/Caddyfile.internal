@@ -1,0 +1,27 @@
+# Gateway interno, só pra rede Docker mariaflor_net — nunca exposto na
+# internet (sem domínio, sem ACME/TLS, só HTTP puro dentro do host). Único
+# propósito: dar ao servidor Next.js (server.ts/public.ts/admin.ts, via
+# SUPABASE_INTERNAL_URL) uma única base URL, igual o SUPABASE_URL de
+# qualquer client Supabase espera, falando direto com os containers do
+# stack — sem passar pela internet pública pra chegar no vizinho.
+#
+# Mesmo path-routing do Caddyfile.mariaflor.snippet (público), sem
+# basic_auth/remote_ip (desnecessário — já não está exposto a mais
+# ninguém além dos containers desta rede).
+:8000 {
+	handle_path /auth/v1/* {
+		reverse_proxy mariaflor-auth:9999
+	}
+	handle_path /rest/v1/* {
+		reverse_proxy mariaflor-rest:3000
+	}
+	handle_path /storage/v1/* {
+		reverse_proxy mariaflor-storage:5000
+	}
+	handle_path /realtime/v1/* {
+		reverse_proxy mariaflor-realtime:4000
+	}
+	handle {
+		respond 404
+	}
+}

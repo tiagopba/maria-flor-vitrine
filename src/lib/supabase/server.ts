@@ -1,7 +1,7 @@
 import { createServerClient } from "@supabase/ssr";
 import { cookies } from "next/headers";
 import type { Database } from "@/types/database";
-import { supabaseAnonKey, supabaseUrl } from "./env";
+import { supabaseAnonKey, supabaseServerUrl } from "./env";
 
 /**
  * Client Supabase para uso em Server Components, Server Actions e Route
@@ -11,7 +11,7 @@ import { supabaseAnonKey, supabaseUrl } from "./env";
 export async function createClient() {
   const cookieStore = await cookies();
 
-  return createServerClient<Database>(supabaseUrl(), supabaseAnonKey(), {
+  return createServerClient<Database>(supabaseServerUrl(), supabaseAnonKey(), {
     cookies: {
       getAll() {
         return cookieStore.getAll();

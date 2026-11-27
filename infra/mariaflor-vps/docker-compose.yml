@@ -242,7 +242,11 @@ services:
       # (sharp) no container "web" — evita duplicar esse trabalho/RAM.
       ENABLE_IMAGE_TRANSFORMATION: "false"
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/status"]
+      # "localhost" resolve pra ::1 primeiro aqui e o storage-api só escuta
+      # em IPv4 — "connection refused" sempre, mesmo saudável (erro real
+      # encontrado ao vivo em 2026-11-27, depois de rodar "saudável" por
+      # 13h com o healthcheck mentindo). 127.0.0.1 explícito evita isso.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:5000/status"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -313,15 +317,46 @@ services:
       driver: json-file
       options: { max-size: "10m", max-file: "3" }
 
+  # ── Gateway interno (só mariaflor_net) ──────────────────────────────
+  # Dá ao Next.js (SUPABASE_INTERNAL_URL, server-only — ver
+  # src/lib/supabase/env.ts) uma única base URL pros 4 serviços, falando
+  # direto pela rede Docker em vez de ida-e-volta pela internet pública
+  # através do domínio homolog/produção. Nunca entra em caddy_sites —
+  # não é exposto fora de mariaflor_net, de propósito.
+  internal-gateway:
+    image: caddy:2-alpine
+    container_name: mariaflor-internal-gateway
+    restart: unless-stopped
+    depends_on:
+      auth:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+    networks: [mariaflor_net]
+    volumes:
+      - ./Caddyfile.internal:/etc/caddy/Caddyfile:ro
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8000/auth/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+          cpus: "0.2"
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
   # ── Next.js (standalone) ─────────────────────────────────────────────
   web:
     build:
       # Código-fonte copiado para ./app (irmão deste docker-compose.yml na
-      # VPS) — build feito ao vivo na VPS nesta rodada de homologação (não
-      # via GitHub Actions ainda), porque /busca faz geração estática que
-      # precisa de um Supabase alcançável em build-time, e os runners do
-      # GitHub não alcançam a rede interna da VPS. Decisão revista na
-      # Fase 4 (CI/CD definitivo) — ver docs/vps-migration-plan.md.
+      # VPS). Build sem nenhuma dependência de rede/Supabase — as páginas
+      # públicas que faziam consulta em build-time agora são force-dynamic
+      # (ver commit "fix(public): force-dynamic..."). Pode rodar na VPS ou
+      # em CI (GitHub Actions) — decisão final de onde na Fase 4.
       context: ./app
       args:
         NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_PUBLIC_URL}
@@ -335,6 +370,8 @@ services:
         condition: service_started # rest não tem healthcheck (imagem distroless, ver comentário no serviço "rest")
       storage:
         condition: service_healthy
+      internal-gateway:
+        condition: service_healthy
     networks: [mariaflor_net, caddy_sites]
     environment:
       NODE_ENV: production
@@ -342,8 +379,16 @@ services:
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ${ANON_KEY}
       SUPABASE_SERVICE_ROLE_KEY: ${SERVICE_ROLE_KEY}
       NEXT_PUBLIC_SITE_URL: ${SUPABASE_PUBLIC_URL}
+      # Server-only (nunca NEXT_PUBLIC_*, nunca no bundle do navegador) —
+      # ver src/lib/supabase/env.ts (supabaseServerUrl). Fala com o
+      # gateway interno pela rede Docker, nunca sai pra internet pública
+      # pra chegar no vizinho — e continua funcionando mesmo se o domínio
+      # público ainda não estiver no ar.
+      SUPABASE_INTERNAL_URL: http://mariaflor-internal-gateway:8000
     healthcheck:
-      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      # 127.0.0.1 explícito — ver comentário no healthcheck do "storage"
+      # sobre "localhost" resolvendo pra ::1 primeiro.
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:3000/api/health"]
       interval: 15s
       timeout: 5s
       retries: 10

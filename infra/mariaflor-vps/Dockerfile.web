@@ -3,10 +3,12 @@
 # Node 22 (LTS atual) — sem "engines" nem .nvmrc no projeto pra confirmar
 # contra, mas compatível com Next.js 16.3.3 + React 19.2.8.
 #
-# Build feito AO VIVO NA VPS nesta rodada de homologação (não em CI) — a
-# página /busca faz geração estática que depende de alcançar o Supabase em
-# build-time, e os runners do GitHub Actions não alcançam a rede interna
-# da VPS. Decisão revista na Fase 4 — ver docs/vps-migration-plan.md.
+# Build sem nenhuma dependência de rede/Supabase: as 4 páginas públicas
+# que ainda tentavam gerar estática (categoria/[slug], produto/[slug],
+# novidades, busca) agora são force-dynamic — confirmado rodando
+# `next build` com ZERO env vars do Supabase definidas. Pode rodar tanto
+# na VPS quanto em CI (GitHub Actions) — decisão final na Fase 4, ver
+# docs/vps-migration-plan.md.
 
 FROM node:22-alpine AS deps
 WORKDIR /app
@@ -41,6 +43,16 @@ RUN npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+# Sem isso, o server standalone do Next.js escuta só num IP específico do
+# container (o da primeira rede Docker que ele enumerar — aqui, por
+# acaso, a do Caddy, não a do resto do stack), não em todas as interfaces
+# — o healthcheck (127.0.0.1) e os outros serviços (rede mariaflor_net)
+# davam "connection refused" mesmo com o processo de pé e saudável
+# segundo o próprio log (erro real encontrado e corrigido ao vivo em
+# 2026-11-27). É o requisito padrão documentado do Next.js pra
+# output: "standalone" em Docker.
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
 # sharp: a imagem Alpine (musl) baixa o binário nativo certo via npm ci
 # acima — validar no primeiro build real (log do npm ci) antes de confiar
 # nisso sem checar.

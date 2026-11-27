@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
-import { supabaseAnonKey, supabaseUrl } from "./env";
+import { supabaseAnonKey, supabaseServerUrl } from "./env";
 
 /**
  * Client Supabase para leituras públicas da vitrine (Home, busca,
@@ -17,7 +17,7 @@ import { supabaseAnonKey, supabaseUrl } from "./env";
  * exceção subiu sem nenhuma proteção, num fluxo que nem usa autenticação.
  */
 export function createPublicClient() {
-  return createSupabaseClient<Database>(supabaseUrl(), supabaseAnonKey(), {
+  return createSupabaseClient<Database>(supabaseServerUrl(), supabaseAnonKey(), {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 }
