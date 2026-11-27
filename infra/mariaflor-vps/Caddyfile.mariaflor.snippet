@@ -3,57 +3,47 @@
 # (que continuam na Vercel até a Fase 4). Segue EXATAMENTE o mecanismo de
 # extensão documentado em /root/DeskcommCRM/caddy-sites/README.caddy.
 #
-# Pré-requisito: DNS de homolog-mariaflor.modamariaflor.com.br apontando
-# para 187.53.121.88 (A record) — só o usuário pode fazer isso no painel
-# da Hostinger. Sem isso o Caddy não consegue emitir certificado ACME.
+# DNS já confirmado pelo usuário: homolog-mariaflor.modamariaflor.com.br
+# -> 187.53.121.88 (A record, TTL 300).
 #
-# CORREÇÃO sobre redes (ponto 2 da revisão do usuário): os containers
-# mariaflor-auth/rest/storage/realtime/web JÁ entram automaticamente na
-# rede `deskcommcrm_caddy-sites` via `networks:` no docker-compose.yml —
-# confirmado ao vivo (`docker inspect mariaflor-auth` mostra as duas
-# redes). NENHUM `docker network connect` manual é necessário aqui: o
-# Compose já resolve isso de forma declarativa, e persiste a cada
-# `docker compose up` desta pasta (sem o erro de "só 1 container por
-# execução" nem o `2>/dev/null || true` que mascarava problema — removidos
-# nesta versão).
+# SEGURANÇA: o domínio inteiro é restrito por IP de origem (abaixo, IP do
+# usuário: 177.155.229.105) ANTES de qualquer reverse_proxy — checado na
+# camada de conexão, nunca olha Authorization/Bearer, então não interfere
+# em JWT nem quebra o upgrade de WebSocket do Realtime. Única exceção:
+# objetos de bucket PÚBLICO (/storage/v1/object/public/*), que já são
+# públicos por definição (mesmo modelo da Supabase Cloud em produção,
+# sem autenticação nenhuma) — necessário pra otimização de imagem do
+# Next.js (fetch feito pelo servidor, não pelo navegador) não ficar
+# bloqueada. ATENÇÃO (exigência explícita do usuário): isso NUNCA expõe
+# documentos privados — o padrão de URL só alcança buckets com a flag
+# "public" ligada no próprio storage-api; o bucket privado
+# fulfillment-documents (e qualquer /storage/v1/object/sign/*,
+# /storage/v1/object/authenticated/*) continuam atrás do bloqueio de IP.
+# Confirmado ao vivo que o storage-api rejeita bucket inexistente/errado
+# com 400 "Bucket not found" nesse path — re-confirmar especificamente
+# contra fulfillment-documents depois que os buckets existirem (Etapa 3C,
+# ainda não aplicada).
 #
-# SEGURANÇA (ponto 3 da revisão): basic_auth sozinho só protegia a página
-# web — as 4 rotas de API (/auth/v1, /rest/v1, /storage/v1, /realtime/v1)
-# ficavam abertas pra internet inteira, protegidas só pela ANON_KEY (que é
-# pública por design no modelo Supabase, igual produção) e pelas policies
-# RLS (que ainda não existem neste banco — as 51 migrations não foram
-# aplicadas). Por isso o domínio inteiro agora é restrito por IP de
-# origem ANTES de qualquer reverse_proxy — é checado na camada de
-# conexão, nunca olha Authorization/Bearer, então não interfere em JWT
-# nem quebra o upgrade de WebSocket do Realtime.
-#
-# SUBSTITUIR ##SEUS_IPS_AQUI## pelos IPs públicos de onde você vai testar
-# (o seu e, se precisar, o do escritório) — me diga quais e eu atualizo.
-# Sem isso preenchido, ninguém consegue acessar nem pra testar.
+# basic_auth NÃO está configurado nesta versão — o allowlist de IP acima
+# já cobre o domínio inteiro, incluindo a página. Se quiser uma segunda
+# camada (defesa em profundidade) na própria página depois, gere você
+# mesmo o hash (eu não devo saber a senha):
+#   docker exec deskcommcrm-caddy-1 caddy hash-password --plaintext 'SUA_SENHA_AQUI'
+# e me peça para adicionar um bloco `basic_auth { homolog <hash> }` dentro
+# do `handle` de fallback (nunca no bloco inteiro — quebraria o SDK do
+# Supabase, que não sabe mandar essas credenciais).
 
 homolog-mariaflor.modamariaflor.com.br {
 	encode gzip
 	header X-Robots-Tag "noindex, nofollow"
 
 	route {
-		# Objetos de bucket PÚBLICO (products/categories/institutional) já
-		# são públicos por definição — mesmo modelo da Supabase Cloud hoje
-		# em produção, sem autenticação nenhuma. Ponto 6 da revisão: sem
-		# esta exceção, a própria otimização de imagem do Next.js
-		# (next/image faz o fetch original no servidor, não no navegador)
-		# ficaria bloqueada pelo allowlist de IP, porque o container do
-		# "web" não tem o IP de ninguém de fora na lista. NUNCA inclui
-		# /storage/v1/object/sign/* nem o bucket privado
-		# fulfillment-documents — esses continuam atrás do bloqueio abaixo.
 		@storage_publico path /storage/v1/object/public/*
 		handle @storage_publico {
 			reverse_proxy mariaflor-storage:5000
 		}
 
-		# Fora da lista de IPs: 403 antes de qualquer outro reverse_proxy —
-		# nenhum auth/rest/storage privado/realtime/web é alcançável de
-		# fora dela.
-		@bloqueado not remote_ip ##SEUS_IPS_AQUI##
+		@bloqueado not remote_ip 177.155.229.105
 		respond @bloqueado 403
 
 		handle_path /auth/v1/* {
@@ -69,14 +59,6 @@ homolog-mariaflor.modamariaflor.com.br {
 			reverse_proxy mariaflor-realtime:4000
 		}
 		handle {
-			# Segunda camada, só na página (defesa em profundidade, não
-			# substitui o remote_ip acima). HASH_AQUI — trocar pela saída
-			# de (rode você mesmo, com a senha que quiser; eu não preciso
-			# nem devo saber a senha):
-			#   docker exec deskcommcrm-caddy-1 caddy hash-password --plaintext 'SUA_SENHA_AQUI'
-			basic_auth {
-				homolog HASH_AQUI
-			}
 			reverse_proxy mariaflor-web:3000
 		}
 	}
