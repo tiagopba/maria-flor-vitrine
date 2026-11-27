@@ -1,0 +1,7 @@
+# SQL vai direto pro psql/Postgres em corpos de função delimitados por
+# $function$ ... $function$ — um \r embutido nesse texto fica gravado
+# ao pé da letra na definição da função (achado ao vivo em 2026-11-27:
+# core.autocrlf=true neste Windows convertia os 51 arquivos de migration
+# pra CRLF no checkout, sem isso aqui pra impedir). Sempre LF,
+# independente do autocrlf de quem clonar.
+*.sql text eol=lf
