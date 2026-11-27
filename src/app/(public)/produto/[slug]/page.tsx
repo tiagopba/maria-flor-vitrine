@@ -22,6 +22,12 @@ import { getSiteUrl } from "@/lib/site";
 import { ProductViewTracker } from "@/components/analytics/ProductViewTracker";
 import { resolveProductPricing, resolveTrackingPrice } from "@/lib/catalog/pricing";
 
+// Sem generateStaticParams, [slug] não força dynamic por si só — sem
+// isso, o build tentava gerar estaticamente e quebrava se o Supabase não
+// estivesse alcançável. Mesmo padrão já usado na Home e nas páginas
+// institucionais.
+export const dynamic = "force-dynamic";
+
 export async function generateMetadata({
   params,
 }: PageProps<"/produto/[slug]">): Promise<Metadata> {

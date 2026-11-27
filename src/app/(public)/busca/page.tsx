@@ -12,6 +12,10 @@ import { getAvailableSizesPublic, listPublishedProductsFiltered } from "@/lib/db
 import { getPaymentSettings } from "@/lib/site-settings/payments";
 import { SearchTracker } from "@/components/analytics/SearchTracker";
 
+// Sem isso, o build tentava gerar estaticamente e quebrava se o Supabase
+// não estivesse alcançável. Mesmo padrão já usado na Home.
+export const dynamic = "force-dynamic";
+
 // Resultado de busca interna — Google recomenda não indexar essas páginas
 // (conteúdo é só um recorte de outras páginas já indexadas, muda a cada
 // termo digitado). `follow` continua true: os links pros produtos dentro do

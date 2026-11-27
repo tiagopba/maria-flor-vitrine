@@ -26,6 +26,12 @@ const SPECIAL_CATEGORY_REDIRECTS: Record<string, string> = {
   novidades: "/novidades",
 };
 
+// Sem generateStaticParams, [slug] não força dynamic por si só — sem
+// isso, o build tentava gerar estaticamente e quebrava se o Supabase não
+// estivesse alcançável (ou mostrava um catálogo congelado do dia do
+// deploy). Mesmo padrão já usado na Home e nas páginas institucionais.
+export const dynamic = "force-dynamic";
+
 export async function generateMetadata({
   params,
   searchParams,
