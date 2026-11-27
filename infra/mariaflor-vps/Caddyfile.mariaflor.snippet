@@ -35,12 +35,27 @@ homolog-mariaflor.modamariaflor.com.br {
 	encode gzip
 	header X-Robots-Tag "noindex, nofollow"
 
-	# Fora da lista de IPs: 403 antes de qualquer reverse_proxy — nenhum
-	# auth/rest/storage/realtime/web é alcançável de fora dela.
-	@bloqueado not remote_ip ##SEUS_IPS_AQUI##
-	respond @bloqueado 403
-
 	route {
+		# Objetos de bucket PÚBLICO (products/categories/institutional) já
+		# são públicos por definição — mesmo modelo da Supabase Cloud hoje
+		# em produção, sem autenticação nenhuma. Ponto 6 da revisão: sem
+		# esta exceção, a própria otimização de imagem do Next.js
+		# (next/image faz o fetch original no servidor, não no navegador)
+		# ficaria bloqueada pelo allowlist de IP, porque o container do
+		# "web" não tem o IP de ninguém de fora na lista. NUNCA inclui
+		# /storage/v1/object/sign/* nem o bucket privado
+		# fulfillment-documents — esses continuam atrás do bloqueio abaixo.
+		@storage_publico path /storage/v1/object/public/*
+		handle @storage_publico {
+			reverse_proxy mariaflor-storage:5000
+		}
+
+		# Fora da lista de IPs: 403 antes de qualquer outro reverse_proxy —
+		# nenhum auth/rest/storage privado/realtime/web é alcançável de
+		# fora dela.
+		@bloqueado not remote_ip ##SEUS_IPS_AQUI##
+		respond @bloqueado 403
+
 		handle_path /auth/v1/* {
 			reverse_proxy mariaflor-auth:9999
 		}
