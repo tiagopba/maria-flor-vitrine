@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { isSupabaseConfigured, supabaseServerUrl } from "@/lib/supabase/env";
 
 /**
  * Middleware:
@@ -12,13 +13,22 @@ import { NextResponse, type NextRequest } from "next/server";
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({ request });
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
+  // Importante: a URL pro lado do servidor usa supabaseServerUrl()
+  // (SUPABASE_INTERNAL_URL quando existir), nunca NEXT_PUBLIC_SUPABASE_URL
+  // direto. No self-host da VPS, NEXT_PUBLIC_SUPABASE_URL é o domínio
+  // público — e esse domínio fica atrás do allowlist de IP do Caddy
+  // (só o IP do admin passa). Uma chamada SERVIDOR→domínio público bate
+  // nesse mesmo allowlist com o IP da própria VPS, nunca o IP permitido, e
+  // toma 403 sempre — getUser() então "funciona" (não lança) mas devolve
+  // user: null, e esta função redireciona pro login mesmo com uma sessão
+  // válida de verdade. Bug real encontrado na homologação da VPS
+  // (2026-12-02): login parecia funcionar (a Server Action de fato autentica
+  // certo, via supabaseServerUrl()) e caía de novo no próximo request porque
+  // ESTE proxy — que roda antes de toda rota /admin/* — usava a URL errada.
   const isAdminRoute = request.nextUrl.pathname.startsWith("/admin");
   const isLoginRoute = request.nextUrl.pathname.startsWith("/admin/login");
 
-  if (!supabaseUrl || !supabaseAnonKey) {
+  if (!isSupabaseConfigured()) {
     // Ambiente ainda não configurado (.env.local vazio): a vitrine pública
     // segue funcionando, mas /admin fica bloqueado (fail-closed) em vez de
     // deixar passar sem sessão.
@@ -27,6 +37,9 @@ export async function proxy(request: NextRequest) {
     }
     return response;
   }
+
+  const supabaseUrl = supabaseServerUrl();
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string;
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
