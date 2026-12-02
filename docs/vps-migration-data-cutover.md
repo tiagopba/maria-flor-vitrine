@@ -360,6 +360,53 @@ devolvendo 404 também foi confirmado presente igualmente em `origin/main`
 `admin/clientes`) — não é uma regressão da migração, é uma seção que ainda
 não existe em produção.
 
+### CI/CD finalizado como proposta (não ativado — falta decisão do usuário)
+
+`infra/mariaflor-vps/github-workflows-proposed/deploy-mariaflor-vps.yml`
+finalizado: build externo (GitHub Actions, nunca na VPS), push pra
+`ghcr.io`, deploy via SSH com `docker compose pull` por tag de imagem,
+gate de saúde combinando healthcheck Docker + chamada real a
+`/api/ready`, e rollback automático pra imagem anterior se o gate falhar.
+`docker-compose.yml` da VPS atualizado (aditivo, sem reiniciar nada) com
+`image: ${WEB_IMAGE:-mariaflor-web:latest}` pra suportar os dois modos
+(build local manual, que continua funcionando, ou pull por tag vindo do
+CI). **Para ativar** (decisão do usuário, não feita aqui): cadastrar os 4
+secrets de SSH no GitHub (`MARIAFLOR_SSH_HOST/USER/KEY/PORT`) e mover o
+arquivo de `github-workflows-proposed/` pra `.github/workflows/`.
+
+### Backup criptografado + teste de restauração isolado (concluído e validado)
+
+Implantado `infra/mariaflor-vps/backup.sh` (dump do banco + arquivos do
+bucket de Storage + `.env.mariaflor`/`docker-compose.yml`, tudo
+criptografado com GPG simétrico AES-256, passphrase fora do git) e
+`infra/mariaflor-vps/restore-test.sh` (restauração isolada, nunca no
+`mariaflor-db` real). Rodado de ponta a ponta nesta sessão:
+
+- Backup real gerado: `mariaflor-backup-20261202-192515.tar.gpg` (4,68 GB).
+- Cron instalado no próprio usuário `mariaflor-deploy` (sem root):
+  `0 3 * * * .../backup.sh` com retenção de 14 dias.
+- Cópia externa (fora da VPS) feita por `scp` pra máquina do usuário —
+  sem contratar nenhum serviço novo, conforme instrução.
+- Teste de restauração isolado: **duas tentativas falharam e foram
+  corrigidas ao vivo** antes de validar de verdade (não só "rodou sem
+  erro" — os dados restaurados foram confirmados com contagem real):
+  1. A imagem `supabase/postgres` faz bootstrap do próprio schema
+     `auth`/`storage`/etc no boot (dono `supabase_admin`, não `postgres`
+     — a role real com superusuário nessa imagem é `supabase_admin`).
+     Restaurar por cima sem limpar antes colidia com `CREATE
+     TABLE`/`COMMENT ON` já existentes. Corrigido limpando os schemas
+     antes do restore, conectando como `supabase_admin`.
+  2. O bootstrap da imagem continua rodando migrações em segundo plano
+     **mesmo depois do Postgres já aceitar conexão** (`pg_isready`
+     retornando OK não significa que o bootstrap terminou) — um `DROP
+     SCHEMA` nosso no meio dessas migrações derrubou o container duas
+     vezes. Corrigido esperando o log do container ficar 15s sem
+     nenhuma linha nova antes de tocar em qualquer schema.
+  - Resultado final, validado: `products` = 796, `profiles` = 2,
+    `auth.users` = 38, `fulfillment_records` = 54, 2.793 arquivos no tar
+    de Storage — ambiente de teste destruído ao final, sem resíduo,
+    sem nenhum impacto no `mariaflor-db`/`mariaflor-storage` reais.
+
 ### Desempenho — Vercel × VPS (resumo; comparação completa feita por
 sub-agente em paralelo)
 
