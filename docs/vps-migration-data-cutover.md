@@ -259,50 +259,106 @@ produto do zero:
   entrada real para o código — fora do que esta sessão pode fazer sozinha.
   Pendente de validação com o usuário.
 
-### Bug real encontrado — upload de imagem de produto falha por RLS
+### Bug real encontrado e CORRIGIDO — upload de imagem de produto falhava por RLS
+
+> **Atualização (2026-12-02, mesma sessão, após restabelecer o acesso SSH):**
+> a causa raiz real foi encontrada e corrigida — ver detalhe completo abaixo.
+> As hipóteses descritas originalmente (função `is_catalog_editor_or_admin()`
+> sem `'master'`; divergência Storage API × PostgREST no segredo JWT) foram
+> **ambas descartadas** por investigação mais profunda. A causa real nunca
+> teve relação com RLS, roles, JWT secret, ou configuração do `storage-api` —
+> era um bug de nome de cookie no código do app, específico do self-host.
 
 Ao tentar anexar uma foto a um produto novo (conta `master`), o upload
-falhou com `Falha no upload: new row violates row-level security policy`
-(erro genuíno do Postgres, não bloqueio de rede/Caddy). O upload vai direto
-do navegador pro Supabase Storage (`src/lib/images/upload-client.ts`), sob
-a policy `products_bucket_admin_insert` (`with check (bucket_id =
-'products' and is_catalog_editor_or_admin())`,
-`20260827150000_storage_admin_write_policies.sql`).
+falhava com `Falha no upload: new row violates row-level security policy`
+(erro genuíno do Postgres, não bloqueio de rede/Caddy), via
+`products_bucket_admin_insert` (`20260827150000_storage_admin_write_policies.sql`).
 
-Investigação descartou a hipótese óbvia (função `is_catalog_editor_or_admin()`
-sem o valor `'master'` — migration `20260902100100_master_role_rls_functions.sql`,
-que tem um cabeçalho dizendo "PREPARADA, NÃO APLICADA", mas **esse
-cabeçalho está desatualizado** — ver achado anterior sobre não confiar
-nesses comentários): a mesma função `is_catalog_editor_or_admin()` é usada
-pela RPC `save_product_with_variants` (`security definer`), que **funcionou
-normalmente** pro mesmo usuário `master` na duplicação/criação de produto
-acima. Ou seja, a função já reconhece `master` — o problema está isolado ao
-caminho **Storage API → Postgres**, não ao PostgREST/RPC. Hipótese mais
-provável: o serviço `storage-api` self-hosted define o contexto de
-autorização (`auth.uid()`/`request.jwt.claims`) na sessão SQL de forma
-diferente do PostgREST, e algo nessa configuração (segredo JWT, versão da
-imagem `storage-api`, ou nome da GUC esperada pelos helpers `auth.uid()`)
-está fazendo `auth.uid()` resolver vazio *apenas* nessa chamada. Não foi
-possível confirmar a causa exata nem aplicar correção nesta sessão porque o
-acesso SSH à VPS parou de responder (ver abaixo) — **upload de imagem de
-produto está bloqueado no self-host até isso ser corrigido com acesso
-root/SSH**, o que é um item bloqueante real para o corte definitivo (hoje
-nenhuma foto nova pode ser cadastrada via painel).
+**Causa raiz confirmada**: `@supabase/ssr` deriva o nome do cookie de sessão
+a partir do host da URL do Supabase recebida, quando nenhum
+`cookieOptions.name` explícito é passado. `src/lib/supabase/client.ts`
+(usado só por `uploadImageDirect()`, o único fluxo que fala com o Supabase
+direto do navegador) passava `supabaseUrl()` — o domínio público. Já
+`src/lib/supabase/server.ts` e `src/proxy.ts` passavam `supabaseServerUrl()`
+(`SUPABASE_INTERNAL_URL`, um hostname Docker interno). Essas duas URLs só
+divergem no self-host (no Vercel, `SUPABASE_INTERNAL_URL` nunca existiu, e
+as duas sempre bateram) — então os nomes de cookie derivados também
+divergiam: o servidor gravava a sessão num cookie, e o client do navegador
+procurava por outro nome e nunca encontrava nada, caindo pra `anon` em
+qualquer chamada direta ao Supabase. Confirmado via log do
+`mariaflor-storage` mostrando a request real como `"role":"anon"` e via
+inspeção do cookie real do navegador (`document.cookie`), que só tinha
+`sb-mariaflor-internal-gateway-auth-token` — um JWT válido e autenticado
+(`role: authenticated`), provando que a sessão em si estava correta; só a
+busca pelo nome do cookie no navegador estava quebrada. A hipótese inicial
+(função sem reconhecer `master`) foi descartada porque a mesma função é
+usada pela RPC `save_product_with_variants`, que funcionou normalmente pro
+mesmo usuário.
 
-### Acesso SSH à VPS indisponível nesta sessão
+**Correção**: fixar um nome de cookie explícito e idêntico
+(`sb-mariaflor-auth-token`) nos três call sites de
+`createBrowserClient`/`createServerClient` (`src/lib/supabase/env.ts`,
+`client.ts`, `server.ts`, `src/proxy.ts`) via `cookieOptions.name` — commit
+`03f1120` (`fix(auth): usa nome de cookie de sessao fixo entre client e
+server`), implantado na VPS (`docker compose build web` + `up -d --no-deps
+web`). **Zero mudança em RLS, policies, grants ou permissões** — só nome de
+cookie no código do app, conforme instrução de não desabilitar RLS nem
+liberar permissões excessivas. Sem efeito no Vercel (lá as duas URLs
+sempre foram iguais). Sessões logadas antes do deploy precisam logar de
+novo uma vez.
 
-Tentativas de `ssh mariaflor-deploy@177.155.229.105` (IP usado em etapas
-anteriores desta mesma sessão) resultaram em "Connection timed out", tanto
-do ambiente sandboxed quanto do terminal real do usuário. Um IP alternativo
-encontrado em `known_hosts` (`187.53.121.88`) aceitou a conexão mas pediu
-senha (sem chave configurada) — não prosseguido, por não ser apropriado
-inserir senha de servidor nesta sessão. Isso impediu: confirmar a causa
-exata do bug de upload de imagem acima, limpar a conta de teste descartável
-`qa-homolog-admin-test2@example.invalid` (ainda ativa, role `master`, sem
-acesso de UI para removê-la), e qualquer novo trabalho que dependa de
-`docker exec`/root na VPS. Precisa que o usuário restabeleça o acesso
-(confirmar IP/porta corretos e autenticação por chave) antes da próxima
-etapa com root.
+**Validado end-to-end**: upload de foto nova funciona; criação completa de
+produto com imagem funciona (código interno sequencial automático, slug
+automático, imagem renderizando na vitrine pública); **exclusão de imagem**
+também validada. Proteção de documentos privados (`fulfillment-documents`,
+bucket `public = false`) reconfirmada depois da correção: uma chamada à
+Storage API com a anon key (sem sessão autenticada) contra um documento
+real (`danfe.pdf`) devolve `404 NoSuchKey` — a RLS continua ocultando o
+objeto de qualquer papel que não seja o dono/admin autenticado, exatamente
+como antes da correção (a correção não tocou em nenhuma policy).
+
+### Acesso SSH à VPS — não era uma queda real (engano de host/chave nesta sessão)
+
+O que o relatório anterior descreveu como "acesso SSH parou de responder"
+foi um engano desta sessão, não um problema da VPS: `177.155.229.105` —
+IP usado em tentativas anteriores — é na verdade o **IP público do próprio
+usuário/admin**, liberado no allowlist do Caddy (`@bloqueado not remote_ip
+177.155.229.105`), **não o IP da VPS**. O IP real da VPS é `187.53.121.88`
+(confirmado via `nslookup homolog-mariaflor.modamariaflor.com.br`). A
+tentativa anterior pediu senha porque usou esse IP certo mas sem passar a
+chave dedicada (`~/.ssh/mariaflor_vps`) explicitamente — `ssh` não tenta
+chaves com nome não padrão automaticamente. Com IP e chave corretos
+(`ssh -i ~/.ssh/mariaflor_vps mariaflor-deploy@187.53.121.88`), a conexão
+funcionou de primeira — o servidor (`srv2170581`) estava de pé o tempo
+todo, sem nenhuma interrupção real. Nenhuma reinicialização de VPS foi
+necessária ou realizada.
+
+Com o acesso restabelecido nesta mesma sessão: a causa exata do bug de
+upload foi confirmada e corrigida (acima), a conta de teste descartável
+`qa-homolog-admin-test2@example.invalid` foi removida (`DELETE FROM
+auth.users ... RETURNING`, cascade correto pra `profiles`, confirmado sem
+linhas remanescentes), e o trabalho de backup/restore e CI/CD pôde
+continuar.
+
+### Comparação da branch da VPS com a produção Vercel (nenhuma funcionalidade perdida)
+
+Via Vercel MCP (`list_projects` + `list_deployments`, projeto
+`maria-flor-vitrine`), confirmado que o deployment de produção atual no
+Vercel está no commit `efe105abffdc55231c398d76cc6bcd1c5388b909` — **o
+mesmo HEAD de `origin/main`**. `git merge-base feat/mariaflor-vps-migration
+origin/main` devolve exatamente esse mesmo SHA, e `git log
+feat/mariaflor-vps-migration..origin/main --oneline` não lista nenhum
+commit — ou seja, **zero commits de produção estão faltando** na branch da
+VPS. A branch da VPS tem 14 commits adicionais por cima desse ponto,
+todos específicos da migração (infra, correções de self-host como a de
+cookie acima, etc.), confirmando tanto "nenhuma funcionalidade existente em
+produção foi perdida" quanto "nenhuma funcionalidade inacabada de outra
+branch foi incorporada" (nenhum commit de `feature/nova-venda-cliente-recorrente`
+ou qualquer outra branch em andamento está presente). `/admin/clientes`
+devolvendo 404 também foi confirmado presente igualmente em `origin/main`
+(`git ls-tree -r origin/main --name-only` sem nenhuma rota
+`admin/clientes`) — não é uma regressão da migração, é uma seção que ainda
+não existe em produção.
 
 ### Desempenho — Vercel × VPS (resumo; comparação completa feita por
 sub-agente em paralelo)
