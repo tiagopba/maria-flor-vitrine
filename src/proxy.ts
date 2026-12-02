@@ -1,6 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
-import { isSupabaseConfigured, supabaseServerUrl } from "@/lib/supabase/env";
+import {
+  isSupabaseConfigured,
+  supabaseAuthCookieName,
+  supabaseServerUrl,
+} from "@/lib/supabase/env";
 
 /**
  * Middleware:
@@ -42,6 +46,7 @@ export async function proxy(request: NextRequest) {
   const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY as string;
 
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
+    cookieOptions: { name: supabaseAuthCookieName },
     cookies: {
       getAll() {
         return request.cookies.getAll();
