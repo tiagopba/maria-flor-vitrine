@@ -94,3 +94,106 @@ triggers, constraints, índices, views, grants) bate 100% entre Cloud e VPS.
    corte (mesmo mecanismo, idempotente via `PUT`).
 4. Re-rodar `scratchpad/verify-table.js` em todas as tabelas até bater 100%.
 5. Só então: trocar o app de Vercel+Cloud para a VPS definitivamente.
+
+## Fase 2 — homologação (2026-12-02, após a carga inicial acima)
+
+### 1. Erro 502 em `homolog-mariaflor.modamariaflor.com.br` — causa e correção
+
+Causa real: os containers `mariaflor-web` e `mariaflor-internal-gateway`
+simplesmente não existiam (`docker ps -a` não os listava — não eram
+containers parados/travados, foram removidos em algum momento anterior do
+trabalho de setup desta sessão e nunca recriados antes de começar a carga de
+dados). O host da VPS tinha 15 dias de uptime sem reboot, descartando
+crash/OOM do host. Corrigido com
+`docker compose --env-file .env.mariaflor up -d internal-gateway web` — sem
+refazer a migração e sem reiniciar a VPS, conforme exigido. `--env-file` é
+obrigatório: `.env.mariaflor` não é o nome padrão que `docker compose`
+carrega sozinho, e sem a flag toda variável fica em branco. Validado: HTTP
+200, `/api/health` e `/api/ready` OK, imagens carregando, recursos
+(CPU/RAM) normais.
+
+### 2. Integridade de dados
+
+- **Sequência `products_internal_code_seq` dessincronizada**: nunca havia
+  sido avançada na VPS (`last_value` nulo) apesar de 794 produtos já
+  existirem com `internal_code` até 796 (inseridos em lote com valor
+  explícito, sem passar por `nextval()`). Bug real que teria colidido/
+  reaproveitado um código já usado na próxima criação de produto pelo
+  próprio app. Corrigido: `select setval('products_internal_code_seq', 796,
+  true);`, igual ao estado da Cloud.
+- **RLS**: `relrowsecurity`/`relforcerowsecurity` batem 100% (hash) entre
+  Cloud e VPS em todas as tabelas.
+- **Bucket privado `fulfillment-documents`**: confirmado protegido em duas
+  camadas — allowlist de IP do Caddy e o próprio storage-api recusando
+  acesso não autenticado/bucket não-público mesmo vindo do IP liberado.
+- **Fluxo de autenticação (Auth/JWT) ponta a ponta**: criar conta
+  descartável → login → validar token → excluir conta, pelo domínio público,
+  com sucesso.
+- **Storage — checksum completo (não por amostra)**: MD5 dos 2.793 objetos
+  físicos recalculado do zero nos dois lados (`scratchpad/checksum-cloud.sh`
+  na Cloud, `dest_checksums.tsv` já calculado na VPS) e comparado
+  objeto-a-objeto. **2793/2793 batem exatamente** (0 mismatch, 0 só-Cloud, 0
+  só-VPS).
+- **Bug real encontrado e corrigido: login do painel admin **(`/admin`)
+  ** quebrado no self-host.** `src/proxy.ts` (equivalente ao antigo
+  `middleware.ts` — esta versão do Next.js renomeou para "Proxy", ver
+  `node_modules/next/dist/docs/.../proxy.md`) construía seu próprio client
+  Supabase com `process.env.NEXT_PUBLIC_SUPABASE_URL` direto (o domínio
+  público) em vez de `supabaseServerUrl()` (que prefere
+  `SUPABASE_INTERNAL_URL`, já usado corretamente em
+  `src/lib/supabase/server.ts`). No self-host, o domínio público fica atrás
+  do allowlist de IP do Caddy; uma chamada do próprio servidor para esse
+  domínio volta com o IP da VPS (nunca o IP liberado do admin) e toma 403
+  sempre. `getUser()` não lança nesse caso, só devolve `user: null`, e o
+  proxy redirecionava pro login mesmo com uma sessão real e válida — por
+  isso o login "funcionava" (a Server Action de fato autentica, via
+  `supabaseServerUrl()`) e caía de novo no request seguinte. Corrigido em
+  `src/proxy.ts` (commit `e9f9852`, branch `feat/mariaflor-vps-migration`),
+  rebuild + recreate só do container `web` (sem tocar no resto da stack).
+  Validado: dashboard completo carrega, com papel "Master" resolvido
+  corretamente. **Bug pré-existente no código do app, não introduzido pela
+  migração — a mesma lacuna seria um problema em qualquer self-host, embora
+  nunca tenha se manifestado na Vercel** (lá não há allowlist de IP na
+  frente do próprio domínio).
+- **Gap real encontrado, ainda não corrigido: Realtime ("Visitantes online
+  agora" no Dashboard) não conecta no self-host.** O handshake de WebSocket
+  pra `/realtime/v1/websocket` chega no container `mariaflor-realtime`
+  (confirmado via `curl` com headers de upgrade — resposta vem do próprio
+  Cowboy/Phoenix do Realtime) mas recebe `404`. Causa provável: o
+  `handle_path /realtime/v1/*` do Caddy tira o prefixo `/realtime/v1` e
+  encaminha `/websocket` puro, mas o Realtime self-hosted espera
+  `/socket/websocket`. Correção provável: ajustar o site Caddy
+  (`/root/DeskcommCRM/caddy-sites/mariaflor-homolog.caddy`, fora do meu
+  acesso de escrita — pertence ao `root`/DeskComm) pra reescrever o caminho
+  antes do `reverse_proxy`. Não bloqueia o resto do Dashboard (o card é
+  isolado e cai graciosamente em "Tempo real indisponível").
+- **SEO/sitemap — achado menor**: `robots.txt` aponta o `Sitemap:` para
+  `http://localhost:3000/sitemap.xml` em vez do domínio público, porque
+  `NEXT_PUBLIC_SITE_URL` não tem `ARG`/`ENV` no `Dockerfile` (só
+  `NEXT_PUBLIC_SUPABASE_URL`/`ANON_KEY` são passados como build arg — ver
+  `app/Dockerfile`). Sem impacto real no homolog (domínio não-indexado,
+  atrás do allowlist de IP), mas precisa entrar no pipeline de build antes
+  do domínio oficial entrar no ar. Pelo mesmo motivo,
+  `NEXT_PUBLIC_META_PIXEL_ID` também não está no build atual — o Pixel do
+  Meta simplesmente não carrega nesta imagem, o que é seguro para os testes
+  de homologação (nenhum evento real do Meta pode disparar), mas significa
+  que o fluxo de Pixel/CAPI/dedup ainda não foi validado ponta-a-ponta no
+  self-host; precisa de um rebuild controlado com Pixel ID + Test Event
+  Code do Meta (nunca o Pixel de produção "ao vivo") antes do corte
+  definitivo.
+
+### 3. Testes funcionais (parcial)
+
+Validado via Chrome real do usuário (mesmo IP liberado no allowlist):
+home, carrossel de categorias, página de produto (galeria, preço, parcelas,
+variantes), busca por termo, listagem de categoria, favoritar produto
+("Meu Carrinho"/Minha Seleção) com persistência real em banco
+(`/api/favoritos/produtos` resolve por UUID), CEP/escolha de tamanho no
+carrinho, `sitemap.xml`/`robots.txt`, bloqueio de `/admin` para quem não
+está logado, e o Dashboard administrativo completo (métricas, funil,
+dispositivos, produtos mais vistos — todos calculados a partir do
+`analytics_events` migrado). Não disparado nenhum evento real do Meta,
+mensagem ou e-mail a cliente. Ainda pendentes: OTP do Master
+(`/admin/login/master`, exige inbox de e-mail real), CRUD de produto
+completo, upload/exclusão de imagem, clientes/leads, faturamento/envios,
+Pixel/CAPI (ver acima).
