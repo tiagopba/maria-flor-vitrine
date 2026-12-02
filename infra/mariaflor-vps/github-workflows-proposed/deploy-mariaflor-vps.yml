@@ -1,20 +1,32 @@
 # Pipeline PROPOSTO — não ativo (não há segredos configurados no repo
 # ainda; este arquivo por si só não faz nada até os secrets abaixo
-# existirem no GitHub e o usuário decidir ativar). Build acontece aqui
-# (GitHub Actions), nunca na VPS, por pedido explícito do usuário.
+# existirem no GitHub e o usuário decidir ativar, copiando pra
+# .github/workflows/). Build acontece aqui (GitHub Actions), nunca na
+# VPS, por pedido explícito do usuário.
 #
 # Secrets necessários (Settings → Secrets and variables → Actions),
 # nenhum colocado aqui: MARIAFLOR_SSH_HOST, MARIAFLOR_SSH_USER,
-# MARIAFLOR_SSH_KEY, MARIAFLOR_SSH_PORT.
+# MARIAFLOR_SSH_KEY, MARIAFLOR_SSH_PORT. GITHUB_TOKEN é automático (não
+# precisa cadastrar) e só é usado pra autenticar no ghcr.io durante a
+# própria execução do job de deploy — nunca fica salvo na VPS.
+#
+# Credenciais do app (SUPABASE_SERVICE_ROLE_KEY etc.) continuam só no
+# .env.mariaflor da VPS — este pipeline nunca lê nem escreve esse arquivo,
+# só troca a imagem do serviço "web".
 
 name: Deploy Maria Flor (VPS)
 
 on:
   workflow_dispatch: {} # manual no início — trocar para push em main só após homologação aprovada
 
+env:
+  IMAGE_NAME: mariaflor-web
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.vars.outputs.image }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -27,17 +39,23 @@ jobs:
       - run: npm test
       - run: npm run build
 
+      - name: Define tag da imagem (repo em minúsculas — exigência do ghcr.io)
+        id: vars
+        run: |
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${REPO_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
       - name: Build e push da imagem Docker
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-          docker build -f infra/mariaflor-vps/Dockerfile.web -t ghcr.io/${{ github.repository }}/mariaflor-web:${{ github.sha }} .
-          docker push ghcr.io/${{ github.repository }}/mariaflor-web:${{ github.sha }}
+          docker build -f infra/mariaflor-vps/Dockerfile.web -t "${{ steps.vars.outputs.image }}" .
+          docker push "${{ steps.vars.outputs.image }}"
 
   deploy:
     needs: build-and-test
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via SSH (pull + up + healthcheck + rollback automático)
+      - name: Deploy via SSH (pull + up + healthcheck + readiness + rollback automático)
         uses: appleboy/ssh-action@v1
         with:
           host: ${{ secrets.MARIAFLOR_SSH_HOST }}
@@ -46,22 +64,41 @@ jobs:
           port: ${{ secrets.MARIAFLOR_SSH_PORT }}
           script: |
             set -e
-            cd /opt/mariaflor
-            PREVIOUS_TAG=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web || echo "")
-            echo "WEB_IMAGE_TAG=${{ github.sha }}" > .deploy.env
+            # docker-compose.yml e .env.mariaflor vivem na raiz do deploy,
+            # não em infra/mariaflor-vps (esse é só o repo-fonte/scripts) —
+            # confirmado em `ls -la /home/mariaflor-deploy/mariaflor/`.
+            cd /home/mariaflor-deploy/mariaflor
+
+            # Login no ghcr.io só nesta execução (token expira com o job) —
+            # necessário pro `docker compose pull` buscar a imagem privada.
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+            NEW_IMAGE="${{ needs.build-and-test.outputs.image }}"
+            PREVIOUS_IMAGE=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web 2>/dev/null || echo "")
+
+            echo "WEB_IMAGE=${NEW_IMAGE}" > .deploy.env
             docker compose --env-file .env.mariaflor --env-file .deploy.env pull web
-            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d web
-            echo "Aguardando healthcheck..."
-            for i in $(seq 1 15); do
-              STATUS=$(docker inspect --format='{{.State.Health.Status}}' mariaflor-web || echo "starting")
-              if [ "$STATUS" = "healthy" ]; then
-                echo "OK: deploy saudável."
-                exit 0
+            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d --no-deps web
+
+            echo "Aguardando healthcheck + /api/ready..."
+            OK=""
+            for i in $(seq 1 20); do
+              HEALTH=$(docker inspect --format='{{.State.Health.Status}}' mariaflor-web 2>/dev/null || echo "starting")
+              if [ "$HEALTH" = "healthy" ] && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/api/ready; then
+                OK="1"
+                break
               fi
-              sleep 4
+              sleep 5
             done
-            echo "FALHOU: healthcheck não ficou healthy — revertendo para $PREVIOUS_TAG"
-            docker tag "$PREVIOUS_TAG" ghcr.io/${{ github.repository }}/mariaflor-web:rollback || true
-            echo "WEB_IMAGE_TAG=rollback" > .deploy.env
-            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d web
+
+            if [ -n "$OK" ]; then
+              echo "OK: deploy saudável e pronto ($NEW_IMAGE)."
+              exit 0
+            fi
+
+            echo "FALHOU: não ficou healthy/ready — revertendo para $PREVIOUS_IMAGE"
+            if [ -n "$PREVIOUS_IMAGE" ]; then
+              echo "WEB_IMAGE=${PREVIOUS_IMAGE}" > .deploy.env
+              docker compose --env-file .env.mariaflor --env-file .deploy.env up -d --no-deps web
+            fi
             exit 1

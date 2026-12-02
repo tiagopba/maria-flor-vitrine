@@ -351,6 +351,13 @@ services:
 
   # ── Next.js (standalone) ─────────────────────────────────────────────
   web:
+    # WEB_IMAGE default = build local (como sempre foi: `docker compose
+    # build web` continua funcionando sem nenhuma env var extra). Quando o
+    # CI/CD (GitHub Actions, ver infra/mariaflor-vps/github-workflows-proposed)
+    # roda, ele passa WEB_IMAGE=ghcr.io/<repo>/mariaflor-web:<sha> num
+    # .deploy.env e usa `docker compose pull web` em vez de build — a
+    # imagem buildada fora da VPS (nunca na VPS, por pedido explícito).
+    image: ${WEB_IMAGE:-mariaflor-web:latest}
     build:
       # Código-fonte copiado para ./app (irmão deste docker-compose.yml na
       # VPS). Build sem nenhuma dependência de rede/Supabase — as páginas
