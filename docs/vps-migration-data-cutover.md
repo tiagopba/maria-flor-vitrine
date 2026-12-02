@@ -197,3 +197,123 @@ mensagem ou e-mail a cliente. Ainda pendentes: OTP do Master
 (`/admin/login/master`, exige inbox de e-mail real), CRUD de produto
 completo, upload/exclusão de imagem, clientes/leads, faturamento/envios,
 Pixel/CAPI (ver acima).
+
+## Fase 2 — continuação (2026-12-02, mesma sessão)
+
+### Realtime — causa raiz confirmada (corrige a hipótese acima)
+
+A hipótese de path-stripping acima **não era a causa real** — testado
+diretamente contra o container `mariaflor-realtime` com e sem o caminho
+`/socket/websocket`: ambos devolvem 404. A causa real é **resolução de
+tenant por `Host` header**: o Realtime self-hosted roda em modo
+multi-tenant (`SEED_SELF_HOST: "true"`) e sempre semeia um tenant com
+`external_id` fixo `"realtime-dev"` (confirmado via
+`select external_id from _realtime.tenants`). O Caddyfile do site
+(`mariaflor-homolog.caddy`) encaminha pra `mariaflor-realtime:4000` sem
+sobrescrever o `Host`, então o Realtime recebe `Host:
+homolog-mariaflor.modamariaflor.com.br` (não bate com nenhum tenant) e
+responde 404 "Tenant not found" — confirmado testando o mesmo handshake
+direto no container com e sem `Host: realtime-dev` (sem = 404 JSON "Tenant
+not found"; com = 101 Switching Protocols). Correção preparada em
+`infra/mariaflor-vps/fix-realtime-caddy.sh` (commit `818278a`): adiciona
+`header_up Host realtime-dev` dentro do `reverse_proxy` do bloco
+`/realtime/v1/*`, com backup automático, validação de sintaxe antes do
+reload e rollback automático se a validação falhar. Não toca em nenhum
+outro site (DeskComm intocado). Requer root — script entregue, aguardando
+o usuário executar.
+
+### Testes funcionais de produto — CRUD, duplicação, slug e código automáticos
+
+Testado com conta admin descartável (`role = 'master'`), produto real
+duplicado ("VESTIDO POLIAMIDA ALGODÃO MARROM" → cópia), e criação de
+produto do zero:
+
+- **Duplicação**: categoria, preço, descrição, cor, tamanho e numeração
+  copiados corretamente; código interno gerado automaticamente de forma
+  sequencial (`00000796` → `00000797`); slug recalculado ao vivo a partir
+  do nome digitado (`qa-teste-duplicacao-apagar`, sem colidir com o slug
+  original) — confirmado tanto na tela de edição quanto na vitrine pública
+  (`/produto/qa-teste-duplicacao-apagar` renderizou preço, parcelas,
+  tamanho e "você também pode gostar" corretamente).
+- **Criação do zero**: ao escolher uma cor, o slug já nasce com o sufixo da
+  cor (`qa-teste-criacao-imagem-apagar-marrom`) — comportamento esperado
+  para produtos multi-cor.
+- **Exclusão permanente bloqueada corretamente**: o botão "Excluir
+  permanentemente" do produto duplicado foi recusado pelo próprio app
+  ("Este produto possui histórico e não pode ser excluído. Arquive-o para
+  preservar os dados.") — a limpeza foi feita via "Arquivar" em vez de
+  excluir, confirmando que essa proteção (histórico/analytics já
+  vinculado) está funcionando no self-host.
+- **Clientes/Leads**: `/admin/clientes` devolve 404 — a seção ainda não
+  existe nesta build (item do menu lateral aparece desabilitado); não é um
+  bug da migração, é funcionalidade ainda não implantada aqui.
+- **Faturamento e Envios**: lista e tela de detalhe renderizam corretamente
+  com dados reais migrados (vendas, CPF mascarado, rastreio J&T Express,
+  templates de WhatsApp de aviso/pós-venda/avaliação). Nenhum botão de
+  envio real (`ABRIR WHATSAPP`, `REENVIAR PELO WHATSAPP`, `CONFIRMAR QUE
+  ENVIEI`) foi clicado — apenas leitura, conforme restrição de não enviar
+  mensagem real a cliente durante a homologação.
+- **Master OTP (`/admin/login/master`)**: a tela renderiza e oferece
+  "Enviar código" (8 dígitos por e-mail), mas o fluxo completo não foi
+  executado porque exigiria disparar um e-mail real e ler uma caixa de
+  entrada real para o código — fora do que esta sessão pode fazer sozinha.
+  Pendente de validação com o usuário.
+
+### Bug real encontrado — upload de imagem de produto falha por RLS
+
+Ao tentar anexar uma foto a um produto novo (conta `master`), o upload
+falhou com `Falha no upload: new row violates row-level security policy`
+(erro genuíno do Postgres, não bloqueio de rede/Caddy). O upload vai direto
+do navegador pro Supabase Storage (`src/lib/images/upload-client.ts`), sob
+a policy `products_bucket_admin_insert` (`with check (bucket_id =
+'products' and is_catalog_editor_or_admin())`,
+`20260827150000_storage_admin_write_policies.sql`).
+
+Investigação descartou a hipótese óbvia (função `is_catalog_editor_or_admin()`
+sem o valor `'master'` — migration `20260902100100_master_role_rls_functions.sql`,
+que tem um cabeçalho dizendo "PREPARADA, NÃO APLICADA", mas **esse
+cabeçalho está desatualizado** — ver achado anterior sobre não confiar
+nesses comentários): a mesma função `is_catalog_editor_or_admin()` é usada
+pela RPC `save_product_with_variants` (`security definer`), que **funcionou
+normalmente** pro mesmo usuário `master` na duplicação/criação de produto
+acima. Ou seja, a função já reconhece `master` — o problema está isolado ao
+caminho **Storage API → Postgres**, não ao PostgREST/RPC. Hipótese mais
+provável: o serviço `storage-api` self-hosted define o contexto de
+autorização (`auth.uid()`/`request.jwt.claims`) na sessão SQL de forma
+diferente do PostgREST, e algo nessa configuração (segredo JWT, versão da
+imagem `storage-api`, ou nome da GUC esperada pelos helpers `auth.uid()`)
+está fazendo `auth.uid()` resolver vazio *apenas* nessa chamada. Não foi
+possível confirmar a causa exata nem aplicar correção nesta sessão porque o
+acesso SSH à VPS parou de responder (ver abaixo) — **upload de imagem de
+produto está bloqueado no self-host até isso ser corrigido com acesso
+root/SSH**, o que é um item bloqueante real para o corte definitivo (hoje
+nenhuma foto nova pode ser cadastrada via painel).
+
+### Acesso SSH à VPS indisponível nesta sessão
+
+Tentativas de `ssh mariaflor-deploy@177.155.229.105` (IP usado em etapas
+anteriores desta mesma sessão) resultaram em "Connection timed out", tanto
+do ambiente sandboxed quanto do terminal real do usuário. Um IP alternativo
+encontrado em `known_hosts` (`187.53.121.88`) aceitou a conexão mas pediu
+senha (sem chave configurada) — não prosseguido, por não ser apropriado
+inserir senha de servidor nesta sessão. Isso impediu: confirmar a causa
+exata do bug de upload de imagem acima, limpar a conta de teste descartável
+`qa-homolog-admin-test2@example.invalid` (ainda ativa, role `master`, sem
+acesso de UI para removê-la), e qualquer novo trabalho que dependa de
+`docker exec`/root na VPS. Precisa que o usuário restabeleça o acesso
+(confirmar IP/porta corretos e autenticação por chave) antes da próxima
+etapa com root.
+
+### Desempenho — Vercel × VPS (resumo; comparação completa feita por
+sub-agente em paralelo)
+
+VPS consistentemente mais rápida que Vercel em TTFB de página (home,
+produto, categoria) — diferença de ~2 a 4x, fria e morna. Entrega de imagem
+(`/_next/image`) ficou equivalente entre os dois ambientes. Sob burst de 25
+requisições concorrentes contra a home do homolog, `mariaflor-web` e
+`mariaflor-db` tiveram picos de CPU de 37–41% e o tempo de resposta
+degradou de ~0,3–0,4s para até ~2,8s (quase 10x) na segunda rodada — sem
+impacto observado no DeskComm CRM (respondeu 200 em 0,58s logo depois do
+burst). Recomendação (não aplicada): revisar limites de CPU/memória do
+`docker-compose` pra `mariaflor-web`/`mariaflor-db` e rodar um teste de
+carga mais realista antes do corte definitivo.
