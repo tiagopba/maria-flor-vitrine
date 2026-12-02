@@ -1,0 +1,144 @@
+# Plano de corte definitivo — Vercel+Supabase Cloud → VPS própria
+
+> **Este documento é só planejamento.** Nenhum passo aqui foi executado.
+> DNS oficial (`modamariaflor.com.br`/`www.modamariaflor.com.br`), Vercel e
+> Supabase Cloud continuam intocados e em produção. Execução real só
+> acontece com aprovação explícita do usuário, item por item — conforme
+> instrução "Não executar a migração definitiva ainda" / "AUTORIZADO
+> PROSSEGUIR" (exceto o corte em si).
+
+## 1. Pré-requisitos bloqueantes (precisam estar ✅ antes de agendar o corte)
+
+| # | Item | Status nesta sessão |
+|---|---|---|
+| 1 | Bug de upload de imagem corrigido e validado | ✅ Corrigido (commit `03f1120`), upload/delete/proteção de documento privado validados |
+| 2 | Realtime ("Visitantes online agora") funcionando | 🟡 Causa raiz confirmada, script pronto (`fix-realtime-caddy.sh`) — falta o usuário executar como root |
+| 3 | Backup criptografado + restore testado | ✅ `backup.sh`/`restore-test.sh` implantados, primeiro backup real gerado e restauração isolada validada nesta sessão |
+| 4 | CI/CD com rollback automático | 🟡 Pipeline finalizado (`github-workflows-proposed/deploy-mariaflor-vps.yml`) — falta o usuário cadastrar os 4 secrets de SSH no GitHub e mover o arquivo pra `.github/workflows/` pra ativar |
+| 5 | Pixel/CAPI/catálogo Meta validados ponta-a-ponta | ⬜ Pendente — precisa rebuild controlado com Pixel ID de teste + Test Event Code (hoje o Pixel nem carrega na build do homolog, por falta de build arg — seguro, mas não testado) |
+| 6 | OTP do Master validado com inbox real | ⬜ Pendente — precisa do usuário ler o código no e-mail real |
+| 7 | Sincronização incremental final (Cloud → VPS) | ⬜ Ainda não executada — ver §2 |
+| 8 | Teste de carga realista + ajuste de limites de CPU/memória | ⬜ Pendente — sob burst de 25 requisições concorrentes, tempo de resposta chegou a ~2,8s; recomendação de revisar `deploy.resources.limits` no `docker-compose.yml` ainda não aplicada |
+
+**Nenhum destes bloqueia trabalho local/preparatório** — só bloqueiam a
+execução do corte em si (item 8 do pedido original: "não executar a
+migração definitiva ainda").
+
+## 2. Sincronização incremental final (Cloud → VPS)
+
+A carga inicial (`docs/vps-migration-data-cutover.md`) tem pontos de corte
+registrados por tabela. Antes do corte real, repetir com paginação por
+`created_at`/`updated_at` (não por PK aleatória — lição já documentada):
+
+1. Recapturar em `analytics_events` e `shared_selections` (as únicas
+   tabelas "vivas" identificadas) tudo criado na Cloud após o corte
+   registrado (`2026-12-02 16:05 UTC` para `analytics_events`).
+2. Verificar exclusões: comparar o conjunto de IDs vivos na Cloud contra o
+   destino, tabela por tabela, e remover da VPS o que foi excluído na
+   Cloud desde o corte.
+3. Repetir a transferência de Storage (download Cloud → upload VPS,
+   mesmo mecanismo idempotente via `PUT /object/{bucket}/{name}`) para
+   objetos novos/alterados desde o corte.
+4. Re-rodar `scratchpad/verify-table.js` em todas as ~35 tabelas até
+   bater 100% (contagem + hash).
+5. Se o intervalo entre a sincronização final e a troca de DNS for curto
+   (minutos), considerar pausar escritas na Cloud (ex: página de
+   manutenção temporária) só durante essa janela, pra garantir consistência
+   total — decisão do usuário, não assumida aqui.
+
+## 3. Configuração de produção (preparar, não aplicar)
+
+### 3.1 Caddy — site de produção (requer root, ainda não criado)
+
+Hoje só existe `Caddyfile.mariaflor.snippet` para o **homolog**
+(`homolog-mariaflor.modamariaflor.com.br`, com allowlist de IP). Para
+produção, propor um novo arquivo (mesmo mecanismo de
+`/root/DeskcommCRM/caddy-sites/`, nunca tocando no `DeskcommCRM` nem em
+outro site):
+
+- Domínio: `www.modamariaflor.com.br` (+ redirect de `modamariaflor.com.br`
+  — replicando o que já existe hoje na Vercel).
+- **Sem** o bloco de allowlist de IP (`@bloqueado not remote_ip ...`) do
+  homolog — produção precisa ser pública.
+- Incluir desde o início o `header_up Host realtime-dev` no bloco do
+  Realtime (a correção do `fix-realtime-caddy.sh`), em vez de aplicar
+  depois.
+- HTTPS automático via Caddy (Let's Encrypt) — mesmo mecanismo já usado
+  pelo DeskComm nesta VPS, nenhuma configuração manual de certificado.
+- Exceção de Storage público (`/storage/v1/object/public/*`) mantida, pelo
+  mesmo motivo do homolog (otimização de imagem do Next.js).
+
+### 3.2 DNS (ação do usuário — nunca eu)
+
+`www.modamariaflor.com.br`/`modamariaflor.com.br` hoje apontam pra Vercel
+(domínios verificados no projeto `maria-flor-vitrine`). Corte real =
+trocar o registro A/CNAME pra `187.53.121.88` (IP da VPS). **Regra
+inquebrável desta sessão: eu nunca altero DNS oficial** — só documento o
+passo pro usuário executar na hora aprovada.
+
+Recomendação: baixar o TTL do registro (ex: pra 300s) **dias antes** do
+corte, pra reduzir o tempo de propagação caso precise reverter.
+
+### 3.3 Variáveis de ambiente de produção
+
+- `NEXT_PUBLIC_SITE_URL` e `NEXT_PUBLIC_SUPABASE_URL` →
+  `https://www.modamariaflor.com.br` / domínio real da API (hoje
+  apontam pro domínio de homolog nesse ambiente).
+- `NEXT_PUBLIC_META_PIXEL_ID` real (hoje ausente na imagem do homolog, de
+  propósito) — só entra na imagem de produção, depois do item 5 da tabela
+  acima estar validado com Test Event Code.
+- Reconfirmar `robots.txt`/`sitemap.xml` com `NEXT_PUBLIC_SITE_URL` real
+  (hoje aponta `localhost:3000` no homolog, sem impacto por não ser
+  indexado).
+
+### 3.4 Monitoramento
+
+Já existe: healthcheck Docker (`/api/health`) + readiness (`/api/ready`)
+em todos os serviços, usados pelo pipeline de CI/CD (§ do CI/CD). Para
+produção, falta (não crítico pro corte, mas recomendado logo depois):
+alerta externo (ex: um ping HTTP simples de fora da VPS pra
+`/api/health`, com notificação se cair) — não configurado nesta sessão por
+envolver decidir um canal de alerta (e-mail/SMS/webhook) com o usuário.
+
+## 4. Rollback sem perda de dados
+
+O corte é **DNS**, não dados — enquanto o TTL antigo não expirar em todo
+lugar, tráfego pode continuar chegando nos dois lados por um tempo. Plano:
+
+1. **Antes de trocar o DNS**: Vercel/Supabase Cloud continuam no ar,
+   recebendo tráfego normalmente — nenhuma mudança até o DNS virar.
+2. **Depois de trocar o DNS**: manter o projeto Vercel **ativo e não
+   pausado** (nunca cancelar, por instrução explícita) por um período de
+   observação (sugestão: 7 dias) — rollback = trocar o DNS de volta pra
+   Vercel, efeito em minutos (mesmo TTL baixo do §3.2).
+3. **Dados criados na VPS depois do corte** (vendas/clientes/imagens
+   reais, pós virada): se precisar reverter o DNS, esses dados **não
+   existem na Cloud** — ficariam temporariamente só na VPS. Mitigação:
+   exportar incrementalmente (mesmo mecanismo do §2, invertido) de volta
+   pra Cloud durante a janela de observação, só se o rollback for
+   acionado — não há automação pronta pra isso nesta sessão; documentado
+   como risco residual aceito pelo usuário na hora de aprovar o corte.
+4. Backup criptografado (§ Seção 5 do relatório, `backup.sh`) continua
+   rodando diariamente na VPS durante e depois da janela de observação.
+
+## 5. Sequência de execução (quando aprovado — não antes)
+
+1. Resolver os pré-requisitos pendentes da tabela do §1 (itens 2, 4, 5, 6, 8).
+2. Rodar a sincronização incremental final (§2) com a Cloud ainda recebendo
+   tráfego normal.
+3. Criar e validar o Caddyfile de produção (§3.1) — com o domínio de
+   homolog primeiro, depois trocado pro domínio oficial só no passo 5.
+4. Rebuild da imagem `mariaflor-web` com as env vars de produção (§3.3).
+5. Baixar o TTL do DNS oficial (dias antes).
+6. **Aprovação explícita final do usuário** para o corte.
+7. Trocar o DNS oficial pra `187.53.121.88`.
+8. Observação ativa (healthcheck, logs, Pixel/CAPI real) por pelo menos
+   algumas horas.
+9. Período de observação estendido (§4, item 2) antes de considerar
+   qualquer desativação da Vercel/Cloud (nunca cancelar sem autorização
+   nova e separada, mesmo depois do corte confirmado estável).
+
+---
+
+Documentação relacionada: [`docs/vps-migration-data-cutover.md`](vps-migration-data-cutover.md) ·
+[`docs/relatorio-consolidado-homologacao-2026-12-02.md`](relatorio-consolidado-homologacao-2026-12-02.md).
