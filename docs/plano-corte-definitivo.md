@@ -41,7 +41,12 @@ registrados por tabela. Antes do corte real, repetir com paginação por
    objetos novos/alterados desde o corte.
 4. Re-rodar `scratchpad/verify-table.js` em todas as ~35 tabelas até
    bater 100% (contagem + hash).
-5. Se o intervalo entre a sincronização final e a troca de DNS for curto
+5. **Histórico de analytics preservado por construção**: a carga inicial já
+   trouxe todo o histórico de `analytics_events`/`shared_selections` da
+   Cloud; este passo só recaptura o que foi criado *depois* do corte
+   registrado — não há gap nem reprocessamento do que já existe. Nenhuma
+   ação extra além da sincronização incremental acima.
+6. Se o intervalo entre a sincronização final e a troca de DNS for curto
    (minutos), considerar pausar escritas na Cloud (ex: página de
    manutenção temporária) só durante essa janela, pra garantir consistência
    total — decisão do usuário, não assumida aqui.
@@ -68,6 +73,19 @@ outro site):
 - Exceção de Storage público (`/storage/v1/object/public/*`) mantida, pelo
   mesmo motivo do homolog (otimização de imagem do Next.js).
 
+### 3.1.1 Remoção das restrições de homologação (= "remoção do noindex")
+
+Não existe um toggle de `noindex` separado no app — `src/app/robots.ts` já
+é agnóstico de domínio (só bloqueia `/admin`, `/selecao/`, `/favoritos`,
+igual em qualquer ambiente) e não há `X-Robots-Tag`/meta noindex
+condicional em nenhuma rota, nem no Caddyfile do homolog (confirmado por
+grep nesta sessão). O único mecanismo que hoje impede indexação/acesso
+público ao homolog é o **allowlist de IP no Caddy**
+(`@bloqueado not remote_ip ...`) — motores de busca nem conseguem alcançar
+o homolog pra indexar. Por isso "remover o noindex em produção" = o mesmo
+passo já previsto no §3.1 acima (não incluir o bloco de allowlist no
+Caddyfile de produção). Nenhuma mudança de código é necessária.
+
 ### 3.2 DNS (ação do usuário — nunca eu)
 
 `www.modamariaflor.com.br`/`modamariaflor.com.br` hoje apontam pra Vercel
@@ -91,7 +109,27 @@ corte, pra reduzir o tempo de propagação caso precise reverter.
   (hoje aponta `localhost:3000` no homolog, sem impacto por não ser
   indexado).
 
-### 3.4 Monitoramento
+### 3.4 Sessões e autenticação (efeito colateral esperado, não é bug)
+
+O corte troca o provedor de Auth (Supabase Cloud → self-hosted GoTrue na
+VPS), que usa um **JWT secret diferente**. Nenhum JWT emitido pela Cloud
+antes do corte vai validar contra o GoTrue da VPS depois do corte — ou
+seja, **toda cliente/Admin logada no momento exato da troca de DNS será
+deslogada** na primeira requisição que bater na VPS, e vai precisar
+entrar de novo (login normal — nenhum dado de conta se perde, é só a
+sessão ativa no navegador). Isso é esperado, não uma falha a corrigir.
+
+Mitigação (nenhuma ação de código necessária, só operacional):
+- Fazer o corte em horário de menor tráfego (já é convenção comum nesse
+  tipo de migração).
+- Avisar no próprio site (ex.: banner temporário) ou por canal direto que,
+  por manutenção, pode ser necessário entrar novamente.
+- Observar ativamente por erros de autenticação nas primeiras horas
+  (`/api/health`, logs do `mariaflor-auth`) — se o volume de "sessão
+  expirada" for muito acima do normal, é esse efeito esperado, não uma
+  regressão.
+
+### 3.5 Monitoramento
 
 Já existe: healthcheck Docker (`/api/health`) + readiness (`/api/ready`)
 em todos os serviços, usados pelo pipeline de CI/CD (§ do CI/CD). Para

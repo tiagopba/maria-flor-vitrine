@@ -88,3 +88,30 @@ else
   cp -p "$BACKUP" "$SITE_FILE"
   exit 1
 fi
+
+echo "--- validando handshake público do Realtime (visitantes online) ---"
+# Checagem read-only: refaz o mesmo handshake de WebSocket que o navegador
+# faz para o canal de presença público (site-presence-v1), mas contra o
+# domínio público (não o container interno), confirmando que a correção
+# também vale fim-a-fim. Nunca imprime ANON_KEY.
+ENV_FILE="/home/mariaflor-deploy/mariaflor/.env.mariaflor"
+if [ -f "$ENV_FILE" ]; then
+  PUBLIC_URL=$(grep -E '^SUPABASE_PUBLIC_URL=' "$ENV_FILE" | cut -d= -f2-)
+  ANON_KEY=$(grep -E '^ANON_KEY=' "$ENV_FILE" | cut -d= -f2-)
+  if [ -n "$PUBLIC_URL" ] && [ -n "$ANON_KEY" ]; then
+    WS_KEY=$(openssl rand -base64 16)
+    HS=$(curl -s -o /dev/null -w "%{http_code}" -N --max-time 5 \
+      -H "Connection: Upgrade" -H "Upgrade: websocket" \
+      -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: $WS_KEY" \
+      "${PUBLIC_URL}/realtime/v1/websocket?apikey=${ANON_KEY}&vsn=1.0.0")
+    if [ "$HS" = "101" ]; then
+      echo "OK: handshake público retornou 101 Switching Protocols — visitantes online deve funcionar."
+    else
+      echo "ATENÇÃO: handshake público retornou HTTP $HS (esperado 101). Verifique manualmente (abrir o site em duas abas e checar o card 'Visitantes online' no Admin) antes de considerar resolvido." >&2
+    fi
+  else
+    echo "AVISO: não encontrei SUPABASE_PUBLIC_URL/ANON_KEY em $ENV_FILE — pulei a validação automática do handshake público; confira manualmente." >&2
+  fi
+else
+  echo "AVISO: $ENV_FILE não encontrado — pulei a validação automática do handshake público; confira manualmente." >&2
+fi
