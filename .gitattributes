@@ -5,3 +5,6 @@
 # pra CRLF no checkout, sem isso aqui pra impedir). Sempre LF,
 # independente do autocrlf de quem clonar.
 *.sql text eol=lf
+# Mesmo motivo: scripts shell rodam na VPS (Linux) — \r quebra o
+# interpretador (`sh: bad interpreter`) ou a sintaxe do script.
+*.sh text eol=lf
