@@ -23,6 +23,14 @@ name: Deploy Maria Flor (VPS - Homologação)
 on:
   workflow_dispatch: {} # só manual — trocar para push em main é decisão futura separada, só após corte definitivo aprovado
 
+# Sem isso, GITHUB_TOKEN só tem permissao de leitura por padrao (config
+# atual do repositorio) e o push pro ghcr.io falha com "installation not
+# allowed to Create organization package" - confirmado ao vivo nesta
+# sessao. Escopo minimo: so leitura do codigo + escrita de pacotes.
+permissions:
+  contents: read
+  packages: write
+
 env:
   IMAGE_NAME: mariaflor-web
 
