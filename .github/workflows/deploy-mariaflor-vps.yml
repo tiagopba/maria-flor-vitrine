@@ -72,6 +72,18 @@ jobs:
     needs: build-and-test
     runs-on: ubuntu-latest
     steps:
+      - name: Diagnostico temporario do secret MARIAFLOR_SSH_HOST (nunca imprime o valor)
+        env:
+          H: ${{ secrets.MARIAFLOR_SSH_HOST }}
+        run: |
+          echo "length=${#H}"
+          if [[ "$H" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
+            echo "is_clean_ipv4=true"
+          else
+            echo "is_clean_ipv4=false"
+          fi
+          case "$H" in *$'\n'*) echo "has_newline=true" ;; *) echo "has_newline=false" ;; esac
+          case "$H" in *" "*) echo "has_space=true" ;; *) echo "has_space=false" ;; esac
       - name: Deploy via SSH (pull + up + healthcheck + readiness + rollback automático)
         uses: appleboy/ssh-action@v1
         with:
