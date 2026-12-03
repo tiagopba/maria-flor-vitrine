@@ -21,7 +21,12 @@
 name: Deploy Maria Flor (VPS - Homologação)
 
 on:
-  workflow_dispatch: {} # só manual — trocar para push em main é decisão futura separada, só após corte definitivo aprovado
+  workflow_dispatch:
+    inputs:
+      reuse_image_sha:
+        description: "SHA de uma imagem ja publicada no ghcr.io pra reusar (pula build/push) - vazio = builda do commit atual"
+        required: false
+        default: ""
 
 # Sem isso, GITHUB_TOKEN só tem permissao de leitura por padrao (config
 # atual do repositorio) e o push pro ghcr.io falha com "installation not
@@ -36,6 +41,7 @@ env:
 
 jobs:
   build-and-test:
+    if: ${{ github.event.inputs.reuse_image_sha == '' }}
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.vars.outputs.image }}
@@ -70,20 +76,72 @@ jobs:
 
   deploy:
     needs: build-and-test
+    if: ${{ always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Diagnostico temporario do secret MARIAFLOR_SSH_HOST (nunca imprime o valor)
+      - name: Define imagem a usar (reusa se reuse_image_sha foi passado)
+        id: image
+        run: |
+          if [ -n "${{ github.event.inputs.reuse_image_sha }}" ]; then
+            OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+            echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.event.inputs.reuse_image_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${{ needs.build-and-test.outputs.image }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Diagnostico seguro (so comprimento/booleanos - nunca o valor em si,
+      # nem transformado/codificado) dos 4 secrets de SSH, pra investigar o
+      # "dial tcp: lookup *** on 127.0.0.53:53: server misbehaving" sem
+      # expor credenciais nos logs.
+      - name: Diagnostico seguro dos secrets de SSH (nunca imprime valores)
         env:
           H: ${{ secrets.MARIAFLOR_SSH_HOST }}
+          U: ${{ secrets.MARIAFLOR_SSH_USER }}
+          K: ${{ secrets.MARIAFLOR_SSH_KEY }}
+          P: ${{ secrets.MARIAFLOR_SSH_PORT }}
         run: |
-          echo "length=${#H}"
+          echo "--- disponibilidade no contexto do job deploy ---"
+          echo "host_set=$([ -n "$H" ] && echo true || echo false)"
+          echo "user_set=$([ -n "$U" ] && echo true || echo false)"
+          echo "key_set=$([ -n "$K" ] && echo true || echo false)"
+          echo "port_set=$([ -n "$P" ] && echo true || echo false)"
+
+          echo "--- host ---"
+          echo "host_length=${#H}"
           if [[ "$H" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
-            echo "is_clean_ipv4=true"
+            echo "host_is_clean_ipv4=true"
           else
-            echo "is_clean_ipv4=false"
+            echo "host_is_clean_ipv4=false"
           fi
-          case "$H" in *$'\n'*) echo "has_newline=true" ;; *) echo "has_newline=false" ;; esac
-          case "$H" in *" "*) echo "has_space=true" ;; *) echo "has_space=false" ;; esac
+          case "$H" in *$'\n'*) echo "host_has_newline=true" ;; *) echo "host_has_newline=false" ;; esac
+          case "$H" in *" "*) echo "host_has_space=true" ;; *) echo "host_has_space=false" ;; esac
+          case "$H" in *'"'*) echo "host_has_quote=true" ;; *) echo "host_has_quote=false" ;; esac
+
+          echo "--- port ---"
+          echo "port_length=${#P}"
+          echo "port_is_numeric=$([[ "$P" =~ ^[0-9]+$ ]] && echo true || echo false)"
+
+          echo "--- user ---"
+          echo "user_length=${#U}"
+          case "$U" in *$'\n'*) echo "user_has_newline=true" ;; *) echo "user_has_newline=false" ;; esac
+
+          echo "--- key (formato, nao conteudo) ---"
+          echo "key_length=${#K}"
+          case "$K" in "-----BEGIN OPENSSH PRIVATE KEY-----"*) echo "key_starts_ok=true" ;; *) echo "key_starts_ok=false" ;; esac
+          case "$K" in *"-----END OPENSSH PRIVATE KEY-----"*) echo "key_ends_ok=true" ;; *) echo "key_ends_ok=false" ;; esac
+
+          echo "--- conectividade TCP (sem autenticar) ---"
+          if [ "$([[ "$H" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] && echo true || echo false)" = "true" ] && [ -n "$P" ]; then
+            if timeout 5 bash -c "exec 3<>/dev/tcp/$H/$P" 2>/tmp/tcp-err.log; then
+              echo "tcp_reachable=true"
+            else
+              echo "tcp_reachable=false"
+              echo "tcp_error_detail=$(cat /tmp/tcp-err.log | tail -1 | sed "s/$H/<host>/g")"
+            fi
+          else
+            echo "tcp_reachable=skipped (host nao e IPv4 limpo ou porta vazia)"
+          fi
+
       - name: Deploy via SSH (pull + up + healthcheck + readiness + rollback automático)
         uses: appleboy/ssh-action@v1
         with:
@@ -102,7 +160,7 @@ jobs:
             # necessário pro `docker compose pull` buscar a imagem privada.
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-            NEW_IMAGE="${{ needs.build-and-test.outputs.image }}"
+            NEW_IMAGE="${{ steps.image.outputs.image }}"
             PREVIOUS_IMAGE=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web 2>/dev/null || echo "")
 
             echo "WEB_IMAGE=${NEW_IMAGE}" > .deploy.env
