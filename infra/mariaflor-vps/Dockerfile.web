@@ -26,6 +26,13 @@ ARG NEXT_PUBLIC_SUPABASE_URL
 ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
 ENV NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
 ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+# Idem para o Pixel: só carrega no bundle do navegador se vier definido
+# aqui em build time. Vazio por padrão (como hoje) = src/lib/analytics/
+# meta-capi.ts e o Pixel do browser continuam no-op, sem risco de
+# contaminar indicadores reais — só passa a ter efeito quando o usuário
+# definir NEXT_PUBLIC_META_PIXEL_ID em .env.mariaflor e rebuildar.
+ARG NEXT_PUBLIC_META_PIXEL_ID=""
+ENV NEXT_PUBLIC_META_PIXEL_ID=${NEXT_PUBLIC_META_PIXEL_ID}
 # SUPABASE_SERVICE_ROLE_KEY NUNCA é o valor real aqui — é lido só no
 # servidor (nunca entra no bundle do navegador), então o valor de runtime
 # definido em environment: no docker-compose.yml sobrescreve este
