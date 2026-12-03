@@ -14,8 +14,8 @@
 | 1 | Bug de upload de imagem corrigido e validado | ✅ Corrigido (commit `03f1120`), upload/delete/proteção de documento privado validados |
 | 2 | Realtime ("Visitantes online agora") funcionando | 🟡 Causa raiz confirmada, script pronto (`fix-realtime-caddy.sh`) — falta o usuário executar como root |
 | 3 | Backup criptografado + restore testado | ✅ `backup.sh`/`restore-test.sh` implantados, primeiro backup real gerado e restauração isolada validada nesta sessão |
-| 4 | CI/CD com rollback automático | 🟡 Pipeline finalizado (`github-workflows-proposed/deploy-mariaflor-vps.yml`) — falta o usuário cadastrar os 4 secrets de SSH no GitHub e mover o arquivo pra `.github/workflows/` pra ativar |
-| 5 | Pixel/CAPI/catálogo Meta validados ponta-a-ponta | ⬜ Pendente — precisa rebuild controlado com Pixel ID de teste + Test Event Code (hoje o Pixel nem carrega na build do homolog, por falta de build arg — seguro, mas não testado) |
+| 4 | CI/CD com rollback automático | 🟡 4 secrets cadastrados, workflow movido pra `.github/workflows/`, PR [#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) aberto — falta só o usuário mesmo dar merge (meu merge foi bloqueado pelo classificador de segurança da plataforma); o workflow só é reconhecido pelo GitHub Actions depois do merge na branch default |
+| 5 | Pixel/CAPI/catálogo Meta validados ponta-a-ponta | 🟡 Build-args/env vars já preparados (Dockerfile.web, docker-compose.yml, `.env.mariaflor` na VPS, todos vazios/no-op) — falta só o usuário informar um Pixel ID e Test Event Code de TESTE pra eu rebuildar e validar ponta-a-ponta, sem contaminar indicadores reais |
 | 6 | OTP do Master validado com inbox real | ⬜ Pendente — precisa do usuário ler o código no e-mail real |
 | 7 | Sincronização incremental final (Cloud → VPS) | ⬜ Ainda não executada — ver §2 |
 | 8 | Teste de carga realista + ajuste de limites de CPU/memória | ⬜ Pendente — sob burst de 25 requisições concorrentes, tempo de resposta chegou a ~2,8s; recomendação de revisar `deploy.resources.limits` no `docker-compose.yml` ainda não aplicada |

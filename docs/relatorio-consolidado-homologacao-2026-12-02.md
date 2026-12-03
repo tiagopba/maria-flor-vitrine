@@ -126,10 +126,16 @@ trabalho, mas bloqueiam o corte definitivo):
   do Pixel do browser (dedup), `fbp`, `fbc`, `em`/`fn`/`ln` (hash),
   `external_id`, e suporte nativo a `test_event_code` via
   `META_TEST_EVENT_CODE` (variável já existe, vazia, em vários ambientes
-  da Vercel). Falta só a validação ponta-a-ponta real, que depende do
-  usuário pegar o Test Event Code no Gerenciador de Eventos da Meta
-  (Events Manager → Fonte de dados → Pixel/Dataset → aba "Test events") e
-  de um rebuild controlado com Pixel ID de teste.
+  da Vercel). Nesta sessão, preparado o restante da canalização que
+  faltava: `NEXT_PUBLIC_META_PIXEL_ID` como build-arg em `Dockerfile.web` +
+  `docker-compose.yml`, e `META_CONVERSIONS_API_TOKEN`/
+  `META_TEST_EVENT_CODE` como env vars de runtime do serviço `web` — tudo
+  aplicado e validado (`docker compose config`) na VPS, todos ainda vazios
+  (= Pixel/CAPI continuam no-op, nenhum risco de contaminar indicadores
+  reais). Falta só a validação ponta-a-ponta real, que depende do usuário
+  pegar o Test Event Code no Gerenciador de Eventos da Meta (Events
+  Manager → Fonte de dados → Pixel/Dataset → aba "Test events") e de um
+  rebuild controlado com Pixel ID de teste.
 
 ## 6. Backup criptografado + restauração — implementado e validado
 
@@ -174,9 +180,9 @@ criados automaticamente no boot, pelo role `supabase_admin`, não
 continua rodando migrações em segundo plano mesmo depois do Postgres já
 aceitar conexões.
 
-## 7. CI/CD — pipeline finalizado como proposta (não ativado)
+## 7. CI/CD — pipeline ativado (aguardando merge), ainda não disparado
 
-`infra/mariaflor-vps/github-workflows-proposed/deploy-mariaflor-vps.yml`:
+`infra/mariaflor-vps/deploy-mariaflor-vps.yml` (antes só proposto):
 build externo (GitHub Actions, nunca na VPS) → push pra `ghcr.io` → deploy
 via SSH com `docker compose pull` pela tag da imagem → gate de saúde
 (healthcheck Docker **+** chamada real a `/api/ready`) → rollback
@@ -185,23 +191,26 @@ VPS atualizado de forma aditiva (`image: ${WEB_IMAGE:-mariaflor-web:latest}`,
 build local manual continua funcionando sem nenhuma env var nova) —
 aplicado e validado na VPS sem reiniciar nenhum container.
 
-O gatilho hoje é só `workflow_dispatch` (execução manual pelo botão "Run
+O gatilho é só `workflow_dispatch` (execução manual pelo botão "Run
 workflow" na aba Actions) — **nenhum push automático dispara o deploy**,
-de propósito, confirmado nesta sessão ao reler o `on:` do workflow.
-Repositório confirmado: `tiagopba/maria-flor-vitrine`.
+de propósito. Repositório confirmado: `tiagopba/maria-flor-vitrine`.
 
-**Decisão do usuário, não feita aqui** (ativação muda o comportamento do
-repositório/CI, por isso não decidi sozinho): cadastrar os 4 secrets de
-SSH no GitHub (Settings → Secrets and variables → Actions:
-`MARIAFLOR_SSH_HOST`, `MARIAFLOR_SSH_USER`, `MARIAFLOR_SSH_KEY`,
-`MARIAFLOR_SSH_PORT`) e mover o arquivo de `github-workflows-proposed/`
-pra `.github/workflows/` (num branch — provavelmente `main`, decisão do
-usuário). A chave dedicada pro CI (`MARIAFLOR_SSH_KEY`) ainda não existe:
-tentei gerar um par de chaves exclusivo pro GitHub Actions na própria VPS
-nesta sessão, mas o classificador de modo automático bloqueou a ação
-(categoria "criação de credencial/chave de acesso" — corretamente, exige
-confirmação explícita em chat). Nada foi alterado na VPS por essa
-tentativa. Instruções de como fazer isso ficam na resposta consolidada.
+**Progresso nesta sessão**: os 4 secrets de SSH foram cadastrados pelo
+usuário; a chave dedicada do CI (`MARIAFLOR_SSH_KEY`) foi gerada na VPS
+(autorizada explicitamente em chat após o classificador ter bloqueado a
+primeira tentativa, sem confirmação, por ser criação de credencial) e
+autorizada só pro usuário `mariaflor-deploy`; o arquivo foi movido de
+`github-workflows-proposed/` pra `.github/workflows/` e o PR
+[#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) foi aberto
+contra `main`. **Falta só o usuário dar merge nesse PR** — minha tentativa
+de merge foi bloqueada pelo classificador de segurança da plataforma
+(categoria "ação destrutiva/indesejada"), corretamente, por mudar estado
+compartilhado do repositório sem confirmação direta no momento. O
+GitHub só reconhece o `workflow_dispatch` depois que o arquivo existir na
+branch default — por isso nenhum deploy real foi disparado ainda. Cópias
+temporárias da chave privada (local, em
+`C:\Users\Tiago\.ssh\mariaflor-ci-deploy-key\`) continuam guardadas até o
+primeiro deploy real ser validado, como pedido.
 
 ## 8. Plano de corte definitivo — preparado, não executado
 
@@ -240,14 +249,15 @@ etapas anteriores.
    os placeholders estão vazios (§5). Depois disso, um teste controlado
    com conta autorizada fica pronto pra rodar.
 3. **Pegar o Test Event Code** no Gerenciador de Eventos da Meta (Events
-   Manager → Fonte de dados → aba "Test events") pra validar Pixel/CAPI
-   ponta-a-ponta (§5) — o código já implementa tudo que precisa
-   (dedup, fbp/fbc, hashes, external_id, test_event_code).
-4. **Decidir e autorizar a geração da chave SSH dedicada** pro CI/CD
-   (§7) — o classificador de segurança desta sessão bloqueou a criação
-   autônoma dessa credencial (corretamente: é criação de acesso novo).
-   Cadastrar os 4 secrets no GitHub e mover o workflow pra
-   `.github/workflows/` continuam sendo decisão do usuário.
+   Manager → Fonte de dados → aba "Test events") e um Pixel ID de teste
+   pra eu rebuildar e validar Pixel/CAPI ponta-a-ponta (§5) — toda a
+   canalização (código + build-args + env vars) já está pronta.
+4. **Dar merge no PR [#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1)**
+   (§7) — único passo que falta pra ativar o workflow de deploy; meu
+   merge foi bloqueado pelo classificador de segurança da plataforma
+   (mudança de estado compartilhado do repositório). Os 4 secrets já
+   estão cadastrados e a chave dedicada do CI já foi gerada (autorizada
+   em chat) e autorizada na VPS.
 5. **Revisar** os limites de CPU/memória do `docker-compose.yml` antes
    de qualquer teste de carga mais realista (§9) — não aplicado, só
    recomendado.
@@ -258,10 +268,13 @@ etapas anteriores.
 **Totalmente concluído nesta sessão** (sem pendência): backup externo
 automatizado diariamente com integridade/retenção/alerta (§6), revisão
 do plano de corte cobrindo sessões/autenticação e esclarecimento do
-"noindex" (§8 / `plano-corte-definitivo.md`).
+"noindex" (§8 / `plano-corte-definitivo.md`), chave SSH dedicada do CI/CD
+gerada e autorizada na VPS, canalização de env vars do Pixel/CAPI
+preparada (ainda vazia/no-op).
 
-Nenhum outro item depende de mim nesta frente agora — o restante do
-trabalho tecnicamente possível sem root/credenciais externas foi
+Nenhum outro item depende de mim nesta frente agora, exceto disparar e
+validar o deploy real depois do merge do PR #1 (passo 4) — o restante do
+trabalho tecnicamente possível sem root/credenciais externas/merge foi
 concluído e validado nesta sessão.
 
 ---
