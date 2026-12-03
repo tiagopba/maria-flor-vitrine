@@ -114,8 +114,14 @@ jobs:
             echo "host_is_clean_ipv4=false"
           fi
           case "$H" in *$'\n'*) echo "host_has_newline=true" ;; *) echo "host_has_newline=false" ;; esac
+          case "$H" in *$'\r'*) echo "host_has_cr=true" ;; *) echo "host_has_cr=false" ;; esac
           case "$H" in *" "*) echo "host_has_space=true" ;; *) echo "host_has_space=false" ;; esac
           case "$H" in *'"'*) echo "host_has_quote=true" ;; *) echo "host_has_quote=false" ;; esac
+          # 187.53.121.88 ja esta documentado publicamente nesta sessao
+          # como o IP da VPS - nao e segredo, so confirma se o valor
+          # esperado esta presente (com lixo em volta) ou e outra coisa.
+          case "$H" in *"187.53.121.88"*) echo "host_contains_expected_ip=true" ;; *) echo "host_contains_expected_ip=false" ;; esac
+          echo "host_digit_dot_count=$(printf '%s' "$H" | tr -cd '0-9.' | wc -c)"
 
           echo "--- port ---"
           echo "port_length=${#P}"
