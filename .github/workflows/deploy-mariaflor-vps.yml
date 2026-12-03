@@ -51,11 +51,16 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Define tag da imagem (repo em minúsculas — exigência do ghcr.io)
+      - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
         id: vars
         run: |
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/${REPO_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          # So owner/IMAGE_NAME (2 segmentos) - ghcr.io/<owner>/<repo>/<image>
+          # (3 segmentos) deu "error from registry: denied" no push do
+          # manifest final mesmo com permissions: packages: write (blobs
+          # sobem, manifest nao) - confirmado ao vivo nesta sessao; nome de
+          # pacote aninhado parece exigir conta de organizacao, nao pessoal.
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Build e push da imagem Docker
         run: |
