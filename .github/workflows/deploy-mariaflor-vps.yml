@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22" # mesma major do Dockerfile.web (node:22-alpine) - Node 20 falhava ao resolver o glob de arquivo do "node --test"
           cache: "npm"
       - run: npm ci
       - run: npm run lint
