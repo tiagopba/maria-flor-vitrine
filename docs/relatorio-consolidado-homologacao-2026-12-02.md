@@ -24,7 +24,7 @@ permaneceram intocados. Nenhum serviço pago novo foi contratado.
 | 4 | Funcionalidades ausentes / comparação VPS × Vercel produção | ✅ Zero funcionalidade de produção perdida; zero branch inacabada incorporada |
 | 4b | OTP do Master / Pixel+CAPI+catálogo Meta | ⬜ Pendentes de validação real (precisam do usuário: inbox real / Pixel ID de teste) |
 | 5 | Backup criptografado + teste de restauração | ✅ Implementado, rodado e validado de ponta a ponta nesta sessão |
-| 6 | CI/CD (GitHub Actions) | 🟡 Pipeline finalizado como proposta — falta o usuário cadastrar secrets e ativar |
+| 6 | CI/CD (GitHub Actions) | ✅ Merge feito, pipeline ativado, 6 bugs reais corrigidos, deploy real + rollback automático validados ponta-a-ponta (ver §7, atualização de 2026-12-04) |
 | 7 | Plano de corte definitivo | ✅ Documentado (`docs/plano-corte-definitivo.md`) — **não executado**, conforme instrução |
 | — | Desempenho VPS × Vercel | ✅ VPS 2–4x mais rápida em TTFB; gargalo sob carga identificado (não corrigido) |
 
@@ -180,37 +180,66 @@ criados automaticamente no boot, pelo role `supabase_admin`, não
 continua rodando migrações em segundo plano mesmo depois do Postgres já
 aceitar conexões.
 
-## 7. CI/CD — pipeline ativado (aguardando merge), ainda não disparado
+## 7. CI/CD — pipeline ativado, deploy real e rollback validados (atualização 2026-12-04)
 
-`infra/mariaflor-vps/deploy-mariaflor-vps.yml` (antes só proposto):
+`.github/workflows/deploy-mariaflor-vps.yml` (antes só proposto):
 build externo (GitHub Actions, nunca na VPS) → push pra `ghcr.io` → deploy
 via SSH com `docker compose pull` pela tag da imagem → gate de saúde
-(healthcheck Docker **+** chamada real a `/api/ready`) → rollback
-automático pra imagem anterior se o gate falhar. `docker-compose.yml` da
-VPS atualizado de forma aditiva (`image: ${WEB_IMAGE:-mariaflor-web:latest}`,
-build local manual continua funcionando sem nenhuma env var nova) —
-aplicado e validado na VPS sem reiniciar nenhum container.
+(healthcheck Docker **+** chamada real a `/api/ready` **+** chamada real
+à home `/`) → rollback automático pra imagem anterior se o gate falhar.
 
 O gatilho é só `workflow_dispatch` (execução manual pelo botão "Run
 workflow" na aba Actions) — **nenhum push automático dispara o deploy**,
 de propósito. Repositório confirmado: `tiagopba/maria-flor-vitrine`.
 
-**Progresso nesta sessão**: os 4 secrets de SSH foram cadastrados pelo
-usuário; a chave dedicada do CI (`MARIAFLOR_SSH_KEY`) foi gerada na VPS
-(autorizada explicitamente em chat após o classificador ter bloqueado a
-primeira tentativa, sem confirmação, por ser criação de credencial) e
-autorizada só pro usuário `mariaflor-deploy`; o arquivo foi movido de
-`github-workflows-proposed/` pra `.github/workflows/` e o PR
-[#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) foi aberto
-contra `main`. **Falta só o usuário dar merge nesse PR** — minha tentativa
-de merge foi bloqueada pelo classificador de segurança da plataforma
-(categoria "ação destrutiva/indesejada"), corretamente, por mudar estado
-compartilhado do repositório sem confirmação direta no momento. O
-GitHub só reconhece o `workflow_dispatch` depois que o arquivo existir na
-branch default — por isso nenhum deploy real foi disparado ainda. Cópias
-temporárias da chave privada (local, em
-`C:\Users\Tiago\.ssh\mariaflor-ci-deploy-key\`) continuam guardadas até o
-primeiro deploy real ser validado, como pedido.
+**Concluído nesta sessão (2026-12-04)**: PR
+[#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) recebeu merge
+do usuário (meu merge foi bloqueado pelo classificador de segurança da
+plataforma, corretamente, por mudar estado compartilhado sem confirmação
+direta no momento — resolvido com a autorização explícita do usuário).
+Risco real descoberto e mitigado antes do merge: o projeto Vercel está
+conectado à branch `main` e promove produção automaticamente a cada
+push/merge — mitigado com o "Ignored Build Step" da Vercel (restrito ao
+PR #1), validado (deployment resultante ficou `CANCELED`, não promovido)
+e restaurado ao estado original (`null`) logo depois.
+
+Com o workflow reconhecido na branch default, **6 bugs reais** foram
+encontrados e corrigidos ao vivo disparando a pipeline repetidamente:
+`typecheck` faltando `next typegen` (Next.js 16 não gera os tipos
+ambiente de rota sem isso), `node --test` com glob falhando no Node 20
+(corrigido fixando Node 22, igual ao `Dockerfile.web`), push ao `ghcr.io`
+falhando por falta de `permissions: packages: write`, falhando de novo
+por nome de pacote de 3 segmentos (corrigido pra `ghcr.io/<owner>/<imagem>`,
+2 segmentos — conta pessoal exige isso), secret `MARIAFLOR_SSH_HOST`
+cadastrado com o próprio nome do secret em vez do IP (diagnosticado sem
+nunca expor o valor — só por tamanho/padrão — e corrigido via
+`gh secret set`), e o bug mais importante: a imagem buildava e passava o
+gate de saúde mesmo sem `NEXT_PUBLIC_SUPABASE_URL`/`ANON_KEY` como
+`--build-arg` (ficavam vazios no bundle), o que não quebra
+`/api/health`/`/api/ready` mas quebra a home real com HTTP 500 — corrigido
+em duas camadas: (1) o próprio gate de saúde do deploy agora também
+testa a home real antes de aprovar, então uma regressão assim reverte
+sozinha (testado de propósito re-disparando a imagem quebrada: o gate
+detectou e revertou automaticamente, sem intervenção manual); (2) causa
+raiz: os dois `--build-arg` passaram a ser enviados no `docker build`,
+lendo de 2 novas GitHub Variables (`NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_ANON_KEY`) com os valores do Supabase self-hosted
+de **homologação** (nunca Cloud, `SERVICE_ROLE_KEY` nunca tocada/exposta).
+
+**Deploy final validado** (imagem
+`ghcr.io/tiagopba/mariaflor-web:5673c41...`, run
+[47365917151](https://github.com/tiagopba/maria-flor-vitrine/actions/runs/47365917151)):
+home HTTP 200 (antes 500), produtos/categorias/imagens renderizando e
+servindo do Storage (200), `/admin/login` 200, `/admin` sem sessão
+redireciona corretamente pro login (307, comportamento esperado),
+`/api/health`/`/api/ready` OK, contagem de linhas das ~34 tabelas de
+`public` e de `storage.objects`/`storage.buckets` (2793/4) idênticas
+ao baseline pré-deploy (zero diferença), DeskComm (18 containers,
+`deskcommcrm-*`) intocado e saudável durante todo o processo. Cópias
+temporárias da chave privada do CI (`C:\Users\Tiago\.ssh\mariaflor-ci-deploy-key\`
+local e `~/.ssh/ci-deploy-key/` na VPS) foram removidas depois da
+validação, como pedido — a chave pública permanece correta em
+`~/.ssh/authorized_keys` na VPS.
 
 ## 8. Plano de corte definitivo — preparado, não executado
 
@@ -252,30 +281,26 @@ etapas anteriores.
    Manager → Fonte de dados → aba "Test events") e um Pixel ID de teste
    pra eu rebuildar e validar Pixel/CAPI ponta-a-ponta (§5) — toda a
    canalização (código + build-args + env vars) já está pronta.
-4. **Dar merge no PR [#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1)**
-   (§7) — único passo que falta pra ativar o workflow de deploy; meu
-   merge foi bloqueado pelo classificador de segurança da plataforma
-   (mudança de estado compartilhado do repositório). Os 4 secrets já
-   estão cadastrados e a chave dedicada do CI já foi gerada (autorizada
-   em chat) e autorizada na VPS.
-5. **Revisar** os limites de CPU/memória do `docker-compose.yml` antes
+4. **Revisar** os limites de CPU/memória do `docker-compose.yml` antes
    de qualquer teste de carga mais realista (§9) — não aplicado, só
    recomendado.
-6. **Aprovar** (ou não) cada etapa do plano de corte definitivo (§8)
+5. **Aprovar** (ou não) cada etapa do plano de corte definitivo (§8)
    quando os itens acima estiverem resolvidos — nenhuma execução
    acontece sem essa aprovação explícita.
 
 **Totalmente concluído nesta sessão** (sem pendência): backup externo
 automatizado diariamente com integridade/retenção/alerta (§6), revisão
 do plano de corte cobrindo sessões/autenticação e esclarecimento do
-"noindex" (§8 / `plano-corte-definitivo.md`), chave SSH dedicada do CI/CD
-gerada e autorizada na VPS, canalização de env vars do Pixel/CAPI
-preparada (ainda vazia/no-op).
+"noindex" (§8 / `plano-corte-definitivo.md`), canalização de env vars do
+Pixel/CAPI preparada (ainda vazia/no-op), **CI/CD completo e validado**
+(§7, atualização 2026-12-04): merge, pipeline ativado, 6 bugs reais
+corrigidos, deploy real com build-args corretos, rollback automático
+testado, DB/Storage/DeskComm intactos, cópias temporárias da chave
+privada removidas.
 
-Nenhum outro item depende de mim nesta frente agora, exceto disparar e
-validar o deploy real depois do merge do PR #1 (passo 4) — o restante do
-trabalho tecnicamente possível sem root/credenciais externas/merge foi
-concluído e validado nesta sessão.
+Pendências reais restantes dependem só do usuário: Realtime como root
+(item 1), dados de SMTP (item 2) e Pixel ID/Test Event Code de teste
+(item 3) — nada mais depende de mim nesta frente agora.
 
 ---
 

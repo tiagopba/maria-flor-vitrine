@@ -14,7 +14,7 @@
 | 1 | Bug de upload de imagem corrigido e validado | ✅ Corrigido (commit `03f1120`), upload/delete/proteção de documento privado validados |
 | 2 | Realtime ("Visitantes online agora") funcionando | 🟡 Causa raiz confirmada, script pronto (`fix-realtime-caddy.sh`) — falta o usuário executar como root |
 | 3 | Backup criptografado + restore testado | ✅ `backup.sh`/`restore-test.sh` implantados, primeiro backup real gerado e restauração isolada validada nesta sessão |
-| 4 | CI/CD com rollback automático | 🟡 4 secrets cadastrados, workflow movido pra `.github/workflows/`, PR [#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) aberto — falta só o usuário mesmo dar merge (meu merge foi bloqueado pelo classificador de segurança da plataforma); o workflow só é reconhecido pelo GitHub Actions depois do merge na branch default |
+| 4 | CI/CD com rollback automático | ✅ PR [#1](https://github.com/tiagopba/maria-flor-vitrine/pull/1) mergeado, pipeline ativado, 6 bugs reais corrigidos, deploy real + rollback automático validados ponta-a-ponta com build-args do Supabase self-hosted corretos (home 200, DB/Storage/DeskComm intactos) — ver `relatorio-consolidado-homologacao-2026-12-02.md` §7 |
 | 5 | Pixel/CAPI/catálogo Meta validados ponta-a-ponta | 🟡 Build-args/env vars já preparados (Dockerfile.web, docker-compose.yml, `.env.mariaflor` na VPS, todos vazios/no-op) — falta só o usuário informar um Pixel ID e Test Event Code de TESTE pra eu rebuildar e validar ponta-a-ponta, sem contaminar indicadores reais |
 | 6 | OTP do Master validado com inbox real | ⬜ Pendente — precisa do usuário ler o código no e-mail real |
 | 7 | Sincronização incremental final (Cloud → VPS) | ⬜ Ainda não executada — ver §2 |
