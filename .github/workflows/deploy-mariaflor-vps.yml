@@ -71,7 +71,16 @@ jobs:
       - name: Build e push da imagem Docker
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-          docker build -f infra/mariaflor-vps/Dockerfile.web -t "${{ steps.vars.outputs.image }}" .
+          # NEXT_PUBLIC_* sao inlinados no bundle do navegador em build time
+          # (ver Dockerfile.web) - sem esses build-args a imagem builda "com
+          # sucesso" mas serve 500 na home real (confirmado ao vivo nesta
+          # sessao). Valores vem de GitHub Variables (nao-secretas, de
+          # proposito - sao publicas no bundle), sempre do Supabase
+          # self-hosted de homologacao, nunca do Supabase Cloud.
+          docker build -f infra/mariaflor-vps/Dockerfile.web \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
+            --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
+            -t "${{ steps.vars.outputs.image }}" .
           docker push "${{ steps.vars.outputs.image }}"
 
   deploy:
