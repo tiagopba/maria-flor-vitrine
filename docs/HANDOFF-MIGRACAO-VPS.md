@@ -284,3 +284,55 @@ isso. Resumo das seções:
 8. Seguir a ordem do §7 deste documento até a confirmação final de
    prontidão — o corte em si só acontece com aprovação explícita e
    separada do usuário, nunca como consequência de uma aprovação anterior.
+
+## 10. Incidente pós-corte (2026-12-07) — causa raiz: DNS, não VPS
+
+**Contexto:** após o corte de produção para a VPS, o usuário reportou quatro
+falhas no painel admin: link de seleção/favoritos (fotos do carrinho) não
+gerava; arquivar produto retornava "permission denied for table products";
+confirmação de envio retornava "Não foi possível confirmar o envio"; e
+alterar a situação do objeto (entregas) falhava.
+
+**Investigação (resumo):** horas de diagnóstico direto na VPS (Server
+Actions, `pg_stat_statements`, GRANTs, RLS, `is_admin()`, segredos JWT)
+não encontraram nenhum problema real — `pg_stat_statements` nunca
+registrava as tentativas de escrita chegando ao Postgres da VPS, e os
+GRANTs/RLS confirmados diretamente no banco (`information_schema.role_table_grants`,
+`pg_policies`) estavam corretos para `products` e `fulfillment_records`.
+
+**Causa raiz confirmada:** `www.modamariaflor.com.br` estava resolvendo,
+em resolvedores DNS recursivos (tanto no ambiente de teste quanto no
+computador do próprio usuário), para o IP antigo da Vercel (`76.76.21.21`)
+em vez do IP da VPS (`187.53.121.88`) — cache desatualizado (TTL ~4h)
+pós-corte. O registro autoritativo (Hostinger) já estava correto desde o
+corte; confirmado via `nslookup www.modamariaflor.com.br 8.8.8.8` (correto)
+vs. resolvedor local (desatualizado). Ou seja: **todo navegador afetado
+estava caindo silenciosamente na Vercel/Supabase Cloud abandonados**, não
+na VPS — por isso as quatro funcionalidades pareciam quebradas sem nenhum
+erro correspondente no lado da VPS.
+
+**Resolução:** nenhuma. Não havia nada a corrigir no código, GRANTs, RLS
+ou configuração da VPS — confirmado em produção real, direto no domínio
+oficial, após a propagação do DNS terminar (usuário testou as quatro
+funcionalidades via `hosts` file apontando para `187.53.121.88` e depois
+no fluxo normal, todas funcionando). Nenhum código, GRANT ou política RLS
+foi alterado por esta investigação; os únicos commits deste período
+(`bb7ba1d`, `e30fc79` em `shared-selections.ts`) foram tentativas
+exploratórias revertidas para a implementação original simples — o código
+final é idêntico, em efeito, ao que existia antes da investigação.
+
+**Lição para futuras sessões:** diante de um "funcionava antes da migração
+e agora não funciona" logo após um corte de DNS, **verificar propagação
+de DNS primeiro** (`nslookup <dominio> 8.8.8.8` vs. resolvedor local, ou
+`curl --resolve <dominio>:443:<ip-novo> https://...`) antes de qualquer
+hipótese de código/GRANT/RLS — evita horas de diagnóstico server-side
+sobre um sintoma puramente client-side de cache de DNS.
+
+**Pendência identificada, não resolvida nesta sessão:** o único workflow
+de deploy (`.github/workflows/deploy-mariaflor-vps.yml`) é **disparo
+manual** (`workflow_dispatch`), não automático em push/merge, e seus
+comentários de cabeçalho ainda descrevem o ambiente da VPS como
+"homologação" com produção "inteiramente em Vercel/Supabase Cloud" — texto
+desatualizado em relação ao corte já realizado. Avaliar com o usuário se
+isso deve mudar (deploy automático em `main` + atualização dos comentários)
+antes de considerar a migração formalmente encerrada.
