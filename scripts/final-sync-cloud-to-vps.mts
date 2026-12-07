@@ -64,42 +64,68 @@ interface TabelaConfig {
   // nesta sessão (2026-12-07) contra o Postgres self-hosted da VPS (mesmo
   // schema da Cloud, já verificado idêntico na carga inicial).
   timestampCols?: Array<"created_at" | "updated_at">;
+  // Tabelas "filhas" cujo fluxo de salvar produto na Cloud (RPC
+  // save_product_with_variants) apaga e recria TODAS as linhas de um
+  // product_id a cada edição, com UUIDs novos — confirmado ao vivo nesta
+  // sessão (2026-12-07): 4 produtos reais editados desde o corte geraram
+  // linhas com id novo para o MESMO (product_id, size)/(product_id,
+  // label_size, fit_size), colidindo com a unique constraint contra a
+  // linha antiga ainda presente na VPS, e deixando a VPS com imagens
+  // duplicadas (antiga + nova) se só inserida por cima. Pra essas
+  // tabelas, antes de inserir o lote, apagamos na VPS todas as linhas
+  // dos product_id presentes no lote — espelha exatamente o que a Cloud
+  // já faz, então nunca sobra linha órfã/duplicada.
+  replaceByParentCol?: "product_id" | "record_id";
 }
 
+// Ordem topológica pelas foreign keys reais (confirmado via pg_constraint
+// nesta sessão, 2026-12-07) — pais antes de filhos, senão o upsert de uma
+// tabela filha falha por violar FK contra uma linha que a tabela pai
+// ainda nem gravou nesta mesma rodada (bug real encontrado ao vivo: a
+// ordem alfabética anterior colocava fulfillment_intakes antes de
+// fulfillment_records, e product_images/product_sizes/... antes de
+// products).
 const TABELAS: TabelaConfig[] = [
+  { nome: "profiles", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "sellers", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
   { nome: "categories", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "collection_products", pk: "id", metodo: "full" },
-  { nome: "collections", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
   { nome: "colors", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "consent_records", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "customer_review_events", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "customer_review_status", pk: "customer_id", metodo: "incremental", timestampCols: ["updated_at"] },
+  { nome: "collections", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "provadores", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
   { nome: "customers", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "product_groups", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "leads", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "size_options", pk: "id", metodo: "full" },
   { nome: "free_shipping_rules", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "site_settings", pk: "key", metodo: "incremental", timestampCols: ["updated_at"] },
+  { nome: "shared_selections", pk: "token", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "consent_records", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "products", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "provador_looks", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "fulfillment_records", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "product_images", pk: "id", metodo: "incremental", timestampCols: ["created_at"], replaceByParentCol: "product_id" },
+  { nome: "product_sizes", pk: "id", metodo: "incremental", timestampCols: ["created_at"], replaceByParentCol: "product_id" },
+  { nome: "product_size_fit_compatibilities", pk: "id", metodo: "incremental", timestampCols: ["created_at"], replaceByParentCol: "product_id" },
+  { nome: "product_slug_redirects", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "provador_look_products", pk: "id", metodo: "full" },
+  { nome: "collection_products", pk: "id", metodo: "full" },
+  { nome: "lead_interests", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "fulfillment_intakes", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
+  { nome: "customer_review_events", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
   { nome: "fulfillment_audit_logs", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "fulfillment_followups", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
   { nome: "fulfillment_intake_audit_logs", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  { nome: "fulfillment_verification_attempts", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
+  // "full" (não incremental): confirmado ao vivo nesta sessão (2026-12-07)
+  // que a ação de marcar um follow-up como enviado na Cloud grava
+  // status/sent_at/sent_by/message_snapshot SEM atualizar updated_at (sem
+  // trigger de updated_at nesta tabela, diferente de fulfillment_records/
+  // customers/products/categories/customer_review_status, que têm
+  // "set_updated_at" — confirmado via pg_trigger). Um filtro incremental
+  // por created_at/updated_at nunca pegaria esse tipo de edição.
+  { nome: "fulfillment_followups", pk: "id", metodo: "full", replaceByParentCol: "record_id" },
   { nome: "fulfillment_intake_edit_history", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
   { nome: "fulfillment_intake_legacy_overrides", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "fulfillment_intakes", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "fulfillment_records", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "fulfillment_verification_attempts", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "lead_interests", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "leads", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "product_groups", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "product_images", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "product_size_fit_compatibilities", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "product_sizes", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "product_slug_redirects", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "products", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "profiles", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "provador_look_products", pk: "id", metodo: "full" },
-  { nome: "provador_looks", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "provadores", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "sellers", pk: "id", metodo: "incremental", timestampCols: ["created_at", "updated_at"] },
-  { nome: "shared_selections", pk: "token", metodo: "incremental", timestampCols: ["created_at"] },
-  { nome: "site_settings", pk: "key", metodo: "incremental", timestampCols: ["updated_at"] },
-  { nome: "size_options", pk: "id", metodo: "full" },
+  { nome: "customer_review_status", pk: "customer_id", metodo: "incremental", timestampCols: ["updated_at"] },
   { nome: "analytics_events", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
 ];
 
@@ -229,6 +255,22 @@ async function fetchAllIds(client: SupabaseClient, tabela: string, pk: string): 
   return ids;
 }
 
+async function fetchByParentIds(client: SupabaseClient, tabela: string, parentCol: string, parentIds: unknown[]): Promise<Record<string, unknown>[]> {
+  const rows: Record<string, unknown>[] = [];
+  for (let i = 0; i < parentIds.length; i += PAGE) {
+    const lotePais = parentIds.slice(i, i + PAGE);
+    let from = 0;
+    for (;;) {
+      const { data, error } = await client.from(tabela).select("*").in(parentCol, lotePais).range(from, from + PAGE - 1);
+      if (error) throw new Error(`fetchByParentIds(${tabela}): ${error.message}`);
+      rows.push(...((data as Record<string, unknown>[]) ?? []));
+      if (!data || data.length < PAGE) break;
+      from += PAGE;
+    }
+  }
+  return rows;
+}
+
 type Resultado = {
   tabela: string;
   candidatos: number;
@@ -246,9 +288,19 @@ async function syncIncremental(cfg: TabelaConfig): Promise<Resultado> {
 
   let gravados = 0;
   if (args.apply && r.rows.length > 0) {
+    let paraInserir = r.rows;
+    if (cfg.replaceByParentCol) {
+      const parentIds = [...new Set(r.rows.map((row) => row[cfg.replaceByParentCol!]).filter((v) => v != null))];
+      paraInserir = await fetchByParentIds(cloud, cfg.nome, cfg.replaceByParentCol!, parentIds);
+      for (let i = 0; i < parentIds.length; i += PAGE) {
+        const lotePais = parentIds.slice(i, i + PAGE);
+        const { error: delError } = await vps.from(cfg.nome).delete().in(cfg.replaceByParentCol!, lotePais);
+        if (delError) return { tabela: cfg.nome, candidatos: r.rows.length, gravados, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: `limpeza prévia (${cfg.replaceByParentCol}): ${delError.message}` };
+      }
+    }
     // Upsert em lotes (evita um payload único gigante pra tabelas grandes).
-    for (let i = 0; i < r.rows.length; i += PAGE) {
-      const lote = r.rows.slice(i, i + PAGE);
+    for (let i = 0; i < paraInserir.length; i += PAGE) {
+      const lote = paraInserir.slice(i, i + PAGE);
       const { error: upsertError } = await vps.from(cfg.nome).upsert(lote, { onConflict: cfg.pk });
       if (upsertError) return { tabela: cfg.nome, candidatos: r.rows.length, gravados, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: upsertError.message };
       gravados += lote.length;
@@ -272,7 +324,17 @@ async function syncFull(cfg: TabelaConfig): Promise<Resultado> {
 
   let gravados = 0;
   if (args.apply && diferentes.length > 0) {
-    const { error: upsertError } = await vps.from(cfg.nome).upsert(diferentes, { onConflict: cfg.pk });
+    let paraInserir = diferentes;
+    if (cfg.replaceByParentCol) {
+      const parentIds = [...new Set(diferentes.map((row) => row[cfg.replaceByParentCol!]).filter((v) => v != null))];
+      paraInserir = origem.rows.filter((row) => parentIds.some((pid) => pid === row[cfg.replaceByParentCol!]));
+      for (let i = 0; i < parentIds.length; i += PAGE) {
+        const lotePais = parentIds.slice(i, i + PAGE);
+        const { error: delError } = await vps.from(cfg.nome).delete().in(cfg.replaceByParentCol!, lotePais);
+        if (delError) return { tabela: cfg.nome, candidatos: diferentes.length, gravados, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: `limpeza prévia (${cfg.replaceByParentCol}): ${delError.message}` };
+      }
+    }
+    const { error: upsertError } = await vps.from(cfg.nome).upsert(paraInserir, { onConflict: cfg.pk });
     if (upsertError) return { tabela: cfg.nome, candidatos: diferentes.length, gravados, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: upsertError.message };
     gravados = diferentes.length;
   }
