@@ -70,6 +70,18 @@ export async function SiteFooter() {
           </Link>
         </nav>
 
+        <nav aria-label="Legal" className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-text-muted">
+          <Link href="/politica-de-privacidade" className="hover:text-primary">
+            Política de Privacidade
+          </Link>
+          <Link href="/termos-de-uso" className="hover:text-primary">
+            Termos de Uso
+          </Link>
+          <Link href="/exclusao-de-dados" className="hover:text-primary">
+            Exclusão de Dados
+          </Link>
+        </nav>
+
         {socialLinks.length > 0 && (
           <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-text-muted">
             {socialLinks.map((link) => (

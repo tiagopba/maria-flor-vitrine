@@ -6,14 +6,15 @@ import { EMAIL_OTP_LENGTH } from "@/lib/leads/otp-constants";
 export const metadata: Metadata = {
   title: "Política de Privacidade",
   description: "Como a Maria Flor coleta, usa e protege os seus dados.",
+  alternates: { canonical: "/politica-de-privacidade" },
 };
 
 export const dynamic = "force-dynamic";
 
-// Página intencionalmente sem link no rodapé nem no menu público — só é
-// alcançada pelo texto de consentimento do formulário de Ofertas (onde o
-// dado pessoal é de fato coletado). Continua existindo e indexável por
-// quem tiver o link direto; só não faz parte da navegação principal.
+// Antes, essa página era intencionalmente sem link no rodapé/menu (só
+// alcançada pelo consentimento do formulário de Ofertas). Agora também tem
+// link fixo no rodapé — exigência do App Review da Meta para o canal
+// oficial do WhatsApp (precisa ser pública e fácil de achar).
 export default async function PoliticaDePrivacidadePage() {
   const [info, version] = await Promise.all([getInstitutionalInfo(), getPrivacyPolicyVersion()]);
 
@@ -64,7 +65,52 @@ export default async function PoliticaDePrivacidadePage() {
             Ao favoritar peças e enviar sua seleção, você escolhe conversar com uma das nossas
             vendedoras pelo WhatsApp — essa conversa acontece diretamente com ela, fora da nossa
             Vitrine, e é independente do cadastro no Grupo de Ofertas (que hoje pede só nome e
-            e-mail).
+            e-mail). Também temos um número oficial de WhatsApp Business (API oficial da Meta),
+            onde o primeiro atendimento pode ser feito por um assistente de inteligência
+            artificial — veja a seção abaixo.
+          </p>
+        </section>
+
+        <section>
+          <h2 className="font-display text-lg text-text">Atendimento automatizado por inteligência artificial</h2>
+          <p className="mt-2">
+            No nosso número oficial de WhatsApp, as mensagens podem ser respondidas por um
+            assistente de inteligência artificial, que lê o conteúdo da conversa para entender sua
+            dúvida (sobre peças, preços, disponibilidade etc.) e responder. Esse atendimento é
+            operado através do DeskComm, sistema de CRM que a Maria Flor usa para organizar
+            conversas e vendas, que por sua vez usa a tecnologia de inteligência artificial da
+            OpenAI para gerar as respostas. Você pode pedir para falar com uma pessoa da nossa
+            equipe a qualquer momento da conversa.
+          </p>
+        </section>
+
+        <section>
+          <h2 className="font-display text-lg text-text">Com quem compartilhamos seus dados</h2>
+          <p className="mt-2">
+            Não vendemos seus dados pessoais. Compartilhamos o estritamente necessário com: (i){" "}
+            <strong>Meta/WhatsApp</strong>, como provedora do canal oficial de mensagens; (ii){" "}
+            <strong>DeskComm</strong>, como operador do nosso CRM, responsável por armazenar e
+            organizar as conversas e dados de atendimento em nosso nome; (iii) <strong>OpenAI</strong>,
+            como fornecedora da tecnologia de inteligência artificial usada para interpretar e
+            responder mensagens no canal oficial; e (iv) órgãos públicos, quando exigido por lei.
+          </p>
+        </section>
+
+        <section>
+          <h2 className="font-display text-lg text-text">Por quanto tempo guardamos seus dados</h2>
+          <p className="mt-2">
+            Guardamos os dados de cadastro e de atendimento (incluindo conversas de WhatsApp)
+            enquanto você for nossa cliente ativa ou até você pedir a exclusão, como explicado na
+            nossa{" "}
+            <a href="/exclusao-de-dados" className="underline hover:text-primary">
+              página de Exclusão de Dados
+            </a>
+            . Registros de vendas já concluídas (como notas fiscais) podem ser mantidos por mais
+            tempo mesmo após um pedido de exclusão, pelo prazo exigido pela legislação tributária e
+            civil aplicável — isso é uma exceção prevista na própria LGPD (art. 16, inciso I).
+            Cópias de segurança (backups) seguem o próprio ciclo de rotação dos nossos
+            fornecedores de tecnologia e podem levar algum tempo a mais para refletir uma
+            exclusão.
           </p>
         </section>
 
@@ -91,8 +137,15 @@ export default async function PoliticaDePrivacidadePage() {
         <section>
           <h2 className="font-display text-lg text-text">Seus direitos</h2>
           <p className="mt-2">
-            Você pode pedir para ver, corrigir ou excluir seus dados a qualquer momento, usando um
-            dos contatos abaixo.
+            A LGPD garante que você pode confirmar se tratamos seus dados, acessá-los, corrigi-los
+            ou pedir a eliminação deles, a qualquer momento e sem custo, usando um dos contatos
+            abaixo. Pedidos de confirmação/acesso aos dados são respondidos em até 15 dias
+            corridos (art. 19, II, da LGPD); já pedidos de exclusão seguem o processo descrito na
+            nossa{" "}
+            <a href="/exclusao-de-dados" className="underline hover:text-primary">
+              página de Exclusão de Dados
+            </a>
+            .
           </p>
         </section>
 
