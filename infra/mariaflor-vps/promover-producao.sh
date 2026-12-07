@@ -43,7 +43,7 @@ DEPLOY_DIR="/home/mariaflor-deploy/mariaflor"
 ENV_FILE="${DEPLOY_DIR}/.env.mariaflor"
 PROD_URL="https://www.modamariaflor.com.br"
 
-cleanup() { unset CAPI_TOKEN NEW_CONTENT 2>/dev/null || true; }
+cleanup() { unset CAPI_TOKEN 2>/dev/null; rm -f "${ENV_FILE}.new."* 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 cd "$DEPLOY_DIR"
@@ -74,26 +74,55 @@ BACKUP="${ENV_FILE}.bak.$(date -u +%Y%m%dT%H%M%SZ)"
 cp -p "$ENV_FILE" "$BACKUP"
 echo "Backup: $BACKUP"
 
-NEW_CONTENT=""
+# IMPORTANTE: este script roda com #!/bin/sh (dash na VPS, não bash) —
+# "$'\n'" é sintaxe ANSI-C exclusiva do bash; em dash ela NÃO produz uma
+# quebra de linha real, produz os 4 caracteres literais $, \, n (testado
+# ao vivo nesta sessão: `X="a"$'\n'"b"` em dash dá "a$\nb", 5 bytes, não
+# "a\nb"). Era isso que corrompia .env.mariaflor numa linha só e fazia o
+# Docker Compose reportar "variável não definida" em cascata. Por isso
+# aqui escreve linha a linha com printf (uma linha real por chamada),
+# nunca concatenando em memória com $'\n'.
+NEW_ENV_FILE="${ENV_FILE}.new.$$"
+: > "$NEW_ENV_FILE"
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in
-    SUPABASE_PUBLIC_URL=*) NEW_CONTENT="${NEW_CONTENT}SUPABASE_PUBLIC_URL=${PROD_URL}"$'\n' ;;
-    NEXT_PUBLIC_META_PIXEL_ID=*) NEW_CONTENT="${NEW_CONTENT}NEXT_PUBLIC_META_PIXEL_ID=820647316924811"$'\n' ;;
-    META_TEST_EVENT_CODE=*) NEW_CONTENT="${NEW_CONTENT}META_TEST_EVENT_CODE="$'\n' ;;
+    SUPABASE_PUBLIC_URL=*) printf '%s\n' "SUPABASE_PUBLIC_URL=${PROD_URL}" >> "$NEW_ENV_FILE" ;;
+    NEXT_PUBLIC_META_PIXEL_ID=*) printf '%s\n' "NEXT_PUBLIC_META_PIXEL_ID=820647316924811" >> "$NEW_ENV_FILE" ;;
+    META_TEST_EVENT_CODE=*) printf '%s\n' "META_TEST_EVENT_CODE=" >> "$NEW_ENV_FILE" ;;
     META_CONVERSIONS_API_TOKEN=*)
       if [ -n "$CAPI_TOKEN" ]; then
-        NEW_CONTENT="${NEW_CONTENT}META_CONVERSIONS_API_TOKEN=${CAPI_TOKEN}"$'\n'
+        printf '%s\n' "META_CONVERSIONS_API_TOKEN=${CAPI_TOKEN}" >> "$NEW_ENV_FILE"
       else
-        NEW_CONTENT="${NEW_CONTENT}${line}"$'\n'
+        printf '%s\n' "$line" >> "$NEW_ENV_FILE"
       fi
       ;;
-    *) NEW_CONTENT="${NEW_CONTENT}${line}"$'\n' ;;
+    *) printf '%s\n' "$line" >> "$NEW_ENV_FILE" ;;
   esac
 done < "$ENV_FILE"
-printf '%s' "$NEW_CONTENT" > "$ENV_FILE"
-unset NEW_CONTENT CAPI_TOKEN
-chmod 600 "$ENV_FILE"
-echo "Confirmado: SUPABASE_PUBLIC_URL=${PROD_URL}, NEXT_PUBLIC_META_PIXEL_ID=820647316924811, META_TEST_EVENT_CODE vazio."
+chmod 600 "$NEW_ENV_FILE"
+
+# Valida a reescrita ANTES de substituir o arquivo em uso: mesma
+# contagem de linhas (nenhuma fundida/perdida) e as 3 chaves não
+# secretas com o valor exato esperado — sem nunca imprimir o token.
+LINHAS_ANTES=$(wc -l < "$ENV_FILE")
+LINHAS_DEPOIS=$(wc -l < "$NEW_ENV_FILE")
+if [ "$LINHAS_ANTES" != "$LINHAS_DEPOIS" ]; then
+  echo "ERRO: reescrita mudou o nº de linhas ($LINHAS_ANTES -> $LINHAS_DEPOIS) — abortando, nada foi alterado." >&2
+  rm -f "$NEW_ENV_FILE"
+  exit 1
+fi
+if ! grep -qxF "SUPABASE_PUBLIC_URL=${PROD_URL}" "$NEW_ENV_FILE" \
+  || ! grep -qxF "NEXT_PUBLIC_META_PIXEL_ID=820647316924811" "$NEW_ENV_FILE" \
+  || ! grep -qxF "META_TEST_EVENT_CODE=" "$NEW_ENV_FILE" \
+  || ! grep -q '^META_CONVERSIONS_API_TOKEN=.\+' "$NEW_ENV_FILE"; then
+  echo "ERRO: validação pós-reescrita falhou (uma das chaves não ficou com o valor esperado) — abortando, nada foi alterado." >&2
+  rm -f "$NEW_ENV_FILE"
+  exit 1
+fi
+
+mv "$NEW_ENV_FILE" "$ENV_FILE"
+unset CAPI_TOKEN
+echo "Confirmado: SUPABASE_PUBLIC_URL=${PROD_URL}, NEXT_PUBLIC_META_PIXEL_ID=820647316924811, META_TEST_EVENT_CODE vazio, META_CONVERSIONS_API_TOKEN preenchido (${LINHAS_DEPOIS} linhas, igual ao original)."
 
 echo "=== 3/6: validando docker-compose ==="
 if ! docker compose --env-file "$ENV_FILE" config --quiet; then
