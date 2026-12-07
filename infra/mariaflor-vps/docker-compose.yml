@@ -36,6 +36,8 @@ volumes:
     name: mariaflor_pgdata
   mariaflor_storage:
     name: mariaflor_storage
+  mariaflor_web_next_cache:
+    name: mariaflor_web_next_cache
 
 x-mariaflor-env: &mariaflor-env
   env_file:
@@ -385,6 +387,14 @@ services:
       internal-gateway:
         condition: service_healthy
     networks: [mariaflor_net, caddy_sites]
+    volumes:
+      # Sem isso, o cache de otimização de imagem do Next.js (.next/cache/
+      # images) é perdido a cada deploy/restart do container — toda a
+      # primeira onda de visitantes depois de um deploy paga o custo de
+      # CPU de reprocessar imagem que já tinha sido otimizada antes.
+      # Volume nomeado = sobrevive a recreate/pull de imagem, igual aos
+      # dados do Postgres/Storage acima.
+      - mariaflor_web_next_cache:/app/.next/cache
     environment:
       NODE_ENV: production
       NEXT_PUBLIC_SUPABASE_URL: ${SUPABASE_PUBLIC_URL}
