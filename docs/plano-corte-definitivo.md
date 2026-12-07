@@ -151,11 +151,18 @@ lugar, tráfego pode continuar chegando nos dois lados por um tempo. Plano:
    Vercel, efeito em minutos (mesmo TTL baixo do §3.2).
 3. **Dados criados na VPS depois do corte** (vendas/clientes/imagens
    reais, pós virada): se precisar reverter o DNS, esses dados **não
-   existem na Cloud** — ficariam temporariamente só na VPS. Mitigação:
-   exportar incrementalmente (mesmo mecanismo do §2, invertido) de volta
-   pra Cloud durante a janela de observação, só se o rollback for
-   acionado — não há automação pronta pra isso nesta sessão; documentado
-   como risco residual aceito pelo usuário na hora de aprovar o corte.
+   existem na Cloud** — ficariam temporariamente só na VPS. Mitigação
+   com automação pronta (preparada em 2026-12-07, ainda não executada):
+   [`scripts/rollback-sync-vps-to-cloud.mts`](../scripts/rollback-sync-vps-to-cloud.mts)
+   — exporta da VPS tudo criado/alterado desde o instante exato do corte
+   (`--since`) e grava na Cloud via upsert (tabelas de negócio +
+   Storage), sempre em **dry-run por padrão** (só relatório; exige
+   `--apply --confirm <rótulo>` pra gravar de verdade) e **nunca apaga
+   nada na Cloud automaticamente** — exclusões feitas na VPS depois do
+   corte continuam exigindo revisão manual. Credenciais (service role da
+   VPS e da Cloud) vão só num `.env.rollback` local, fora do git, criado
+   na hora — nunca preenchido de antemão. Só deve ser rodado se um
+   rollback real for de fato acionado pelo usuário, depois do corte.
 4. Backup criptografado (§ Seção 5 do relatório, `backup.sh`) continua
    rodando diariamente na VPS durante e depois da janela de observação.
 
