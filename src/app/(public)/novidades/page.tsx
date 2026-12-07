@@ -14,6 +14,11 @@ import {
 } from "@/lib/db/products";
 import { getPaymentSettings } from "@/lib/site-settings/payments";
 
+// Sem isso, era estaticamente otimizada no build — lista de novidades
+// congelada no HTML daquele deploy, e o build quebrava se o Supabase não
+// estivesse alcançável. Mesmo padrão já usado na Home.
+export const dynamic = "force-dynamic";
+
 export async function generateMetadata({ searchParams }: PageProps<"/novidades">): Promise<Metadata> {
   const rawParams = await searchParams;
   const hasFilters = hasActiveFilters(parsePublicFilters(rawParams));

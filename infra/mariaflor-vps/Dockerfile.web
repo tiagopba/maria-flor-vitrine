@@ -1,0 +1,71 @@
+# Build multi-stage do Next.js standalone, pra rodar na VPS.
+#
+# Node 22 (LTS atual) — sem "engines" nem .nvmrc no projeto pra confirmar
+# contra, mas compatível com Next.js 16.3.3 + React 19.2.8.
+#
+# Build sem nenhuma dependência de rede/Supabase: as 4 páginas públicas
+# que ainda tentavam gerar estática (categoria/[slug], produto/[slug],
+# novidades, busca) agora são force-dynamic — confirmado rodando
+# `next build` com ZERO env vars do Supabase definidas. Pode rodar tanto
+# na VPS quanto em CI (GitHub Actions) — decisão final na Fase 4, ver
+# docs/vps-migration-plan.md.
+
+FROM node:22-alpine AS deps
+WORKDIR /app
+COPY package.json package-lock.json* ./
+RUN npm ci
+
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+# NEXT_PUBLIC_* precisam ser os valores REAIS em BUILD TIME (o Next.js
+# inlina essas vars no bundle do navegador, não dá pra trocar depois em
+# runtime) — vêm do docker-compose.yml (build.args).
+ARG NEXT_PUBLIC_SUPABASE_URL
+ARG NEXT_PUBLIC_SUPABASE_ANON_KEY
+ENV NEXT_PUBLIC_SUPABASE_URL=${NEXT_PUBLIC_SUPABASE_URL}
+ENV NEXT_PUBLIC_SUPABASE_ANON_KEY=${NEXT_PUBLIC_SUPABASE_ANON_KEY}
+# Idem para o Pixel: só carrega no bundle do navegador se vier definido
+# aqui em build time. Vazio por padrão (como hoje) = src/lib/analytics/
+# meta-capi.ts e o Pixel do browser continuam no-op, sem risco de
+# contaminar indicadores reais — só passa a ter efeito quando o usuário
+# definir NEXT_PUBLIC_META_PIXEL_ID em .env.mariaflor e rebuildar.
+ARG NEXT_PUBLIC_META_PIXEL_ID=""
+ENV NEXT_PUBLIC_META_PIXEL_ID=${NEXT_PUBLIC_META_PIXEL_ID}
+# SUPABASE_SERVICE_ROLE_KEY NUNCA é o valor real aqui — é lido só no
+# servidor (nunca entra no bundle do navegador), então o valor de runtime
+# definido em environment: no docker-compose.yml sobrescreve este
+# placeholder normalmente a cada start do container. Ele só precisa
+# existir (não-vazio) pra passar o requireEnv() de
+# src/lib/supabase/env.ts durante a geração estática das páginas públicas
+# — essas chamadas já degradam sozinhas pros valores padrão quando o
+# Supabase responde com erro de autenticação (src/lib/site-settings/
+# institutional.ts e afins), então um valor inválido aqui é seguro e
+# nunca fica gravado em lugar nenhum da imagem final.
+ARG SUPABASE_SERVICE_ROLE_KEY=build-time-placeholder-not-a-real-key
+ENV SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY}
+RUN npm run build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+# Sem isso, o server standalone do Next.js escuta só num IP específico do
+# container (o da primeira rede Docker que ele enumerar — aqui, por
+# acaso, a do Caddy, não a do resto do stack), não em todas as interfaces
+# — o healthcheck (127.0.0.1) e os outros serviços (rede mariaflor_net)
+# davam "connection refused" mesmo com o processo de pé e saudável
+# segundo o próprio log (erro real encontrado e corrigido ao vivo em
+# 2026-11-27). É o requisito padrão documentado do Next.js pra
+# output: "standalone" em Docker.
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
+# sharp: a imagem Alpine (musl) baixa o binário nativo certo via npm ci
+# acima — validar no primeiro build real (log do npm ci) antes de confiar
+# nisso sem checar.
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+
+EXPOSE 3000
+CMD ["node", "server.js"]
