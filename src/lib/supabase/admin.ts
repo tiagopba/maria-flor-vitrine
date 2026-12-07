@@ -1,7 +1,7 @@
 import "server-only";
 import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "@/types/database";
-import { supabaseServiceRoleKey, supabaseUrl } from "./env";
+import { supabaseServerUrl, supabaseServiceRoleKey } from "./env";
 
 /**
  * Client Supabase com service role — ignora RLS.
@@ -12,7 +12,7 @@ import { supabaseServiceRoleKey, supabaseUrl } from "./env";
  * cliente tentar importar este arquivo por engano.
  */
 export function createAdminClient() {
-  return createSupabaseClient<Database>(supabaseUrl(), supabaseServiceRoleKey(), {
+  return createSupabaseClient<Database>(supabaseServerUrl(), supabaseServiceRoleKey(), {
     auth: { autoRefreshToken: false, persistSession: false },
   });
 }
