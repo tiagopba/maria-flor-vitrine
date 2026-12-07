@@ -1,0 +1,158 @@
+# Pipeline ATIVO — deploy de PRODUÇÃO (/home/mariaflor-deploy/mariaflor
+# na VPS própria). Esse mesmo diretório/VPS foi promovido de homologação
+# para produção oficial em 2026-12-07 (corte definitivo Vercel/Supabase
+# Cloud -> self-host); Vercel/Supabase Cloud ficam só como contingência
+# por 7 dias, pausados, não recebendo mais tráfego real. As variáveis
+# NEXT_PUBLIC_SUPABASE_URL/ANON_KEY abaixo (GitHub Variables, não-secretas
+# de propósito) já apontam para o domínio oficial www.modamariaflor.com.br
+# — mantenha-as assim; nunca volte a apontar para o antigo domínio de
+# homologação. Disparo exclusivamente manual (workflow_dispatch) — nenhum
+# push aciona deploy automaticamente. Build acontece aqui (GitHub
+# Actions), nunca na VPS, por pedido explícito do usuário. Nada aqui
+# altera DNS oficial, cancela Vercel/Supabase Cloud ou toca no DeskComm
+# (outro docker-compose, outra pasta, outro host).
+#
+# Secrets necessários (Settings → Secrets and variables → Actions):
+# MARIAFLOR_SSH_HOST, MARIAFLOR_SSH_USER, MARIAFLOR_SSH_KEY,
+# MARIAFLOR_SSH_PORT. GITHUB_TOKEN é automático (não precisa cadastrar)
+# e só é usado pra autenticar no ghcr.io durante a própria execução do
+# job de deploy — nunca fica salvo na VPS.
+#
+# Credenciais do app (SUPABASE_SERVICE_ROLE_KEY etc.) continuam só no
+# .env.mariaflor da VPS — este pipeline nunca lê nem escreve esse arquivo,
+# só troca a imagem do serviço "web".
+
+name: Deploy Maria Flor (VPS - Produção)
+
+on:
+  workflow_dispatch:
+    inputs:
+      reuse_image_sha:
+        description: "SHA de uma imagem ja publicada no ghcr.io pra reusar (pula build/push) - vazio = builda do commit atual"
+        required: false
+        default: ""
+
+# Sem isso, GITHUB_TOKEN só tem permissao de leitura por padrao (config
+# atual do repositorio) e o push pro ghcr.io falha com "installation not
+# allowed to Create organization package" - confirmado ao vivo nesta
+# sessao. Escopo minimo: so leitura do codigo + escrita de pacotes.
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_NAME: mariaflor-web
+
+jobs:
+  build-and-test:
+    if: ${{ github.event.inputs.reuse_image_sha == '' }}
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.vars.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22" # mesma major do Dockerfile.web (node:22-alpine) - Node 20 falhava ao resolver o glob de arquivo do "node --test"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+      - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
+        id: vars
+        run: |
+          # So owner/IMAGE_NAME (2 segmentos) - ghcr.io/<owner>/<repo>/<image>
+          # (3 segmentos) deu "error from registry: denied" no push do
+          # manifest final mesmo com permissions: packages: write (blobs
+          # sobem, manifest nao) - confirmado ao vivo nesta sessao; nome de
+          # pacote aninhado parece exigir conta de organizacao, nao pessoal.
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build e push da imagem Docker
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+          # NEXT_PUBLIC_* sao inlinados no bundle do navegador em build time
+          # (ver Dockerfile.web) - sem esses build-args a imagem builda "com
+          # sucesso" mas serve 500 na home real (confirmado ao vivo nesta
+          # sessao). Valores vem de GitHub Variables (nao-secretas, de
+          # proposito - sao publicas no bundle), sempre do dominio OFICIAL
+          # de producao (www.modamariaflor.com.br) - nunca do Supabase
+          # Cloud nem do antigo dominio de homologacao.
+          docker build -f infra/mariaflor-vps/Dockerfile.web \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
+            --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
+            -t "${{ steps.vars.outputs.image }}" .
+          docker push "${{ steps.vars.outputs.image }}"
+
+  deploy:
+    needs: build-and-test
+    if: ${{ always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Define imagem a usar (reusa se reuse_image_sha foi passado)
+        id: image
+        run: |
+          if [ -n "${{ github.event.inputs.reuse_image_sha }}" ]; then
+            OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+            echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.event.inputs.reuse_image_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${{ needs.build-and-test.outputs.image }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Deploy via SSH (pull + up + healthcheck + readiness + rollback automático)
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.MARIAFLOR_SSH_HOST }}
+          username: ${{ secrets.MARIAFLOR_SSH_USER }}
+          key: ${{ secrets.MARIAFLOR_SSH_KEY }}
+          port: ${{ secrets.MARIAFLOR_SSH_PORT }}
+          script: |
+            set -e
+            # docker-compose.yml e .env.mariaflor vivem na raiz do deploy,
+            # não em infra/mariaflor-vps (esse é só o repo-fonte/scripts) —
+            # confirmado em `ls -la /home/mariaflor-deploy/mariaflor/`.
+            cd /home/mariaflor-deploy/mariaflor
+
+            # Login no ghcr.io só nesta execução (token expira com o job) —
+            # necessário pro `docker compose pull` buscar a imagem privada.
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+            NEW_IMAGE="${{ steps.image.outputs.image }}"
+            PREVIOUS_IMAGE=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web 2>/dev/null || echo "")
+
+            echo "WEB_IMAGE=${NEW_IMAGE}" > .deploy.env
+            docker compose --env-file .env.mariaflor --env-file .deploy.env pull web
+            docker compose --env-file .env.mariaflor --env-file .deploy.env up -d --no-deps web
+
+            echo "Aguardando healthcheck + /api/ready + home real..."
+            OK=""
+            for i in $(seq 1 20); do
+              HEALTH=$(docker inspect --format='{{.State.Health.Status}}' mariaflor-web 2>/dev/null || echo "starting")
+              # /api/health e /api/ready nao dependem do Supabase - um deploy
+              # sem NEXT_PUBLIC_SUPABASE_ANON_KEY (ex: build-arg faltando)
+              # passava "healthy"/"ready" mas servia 500 em "/" (confirmado
+              # ao vivo nesta sessao) - por isso tambem testa a home real.
+              if [ "$HEALTH" = "healthy" ] \
+                 && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/api/ready \
+                 && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/; then
+                OK="1"
+                break
+              fi
+              sleep 5
+            done
+
+            if [ -n "$OK" ]; then
+              echo "OK: deploy saudável e pronto ($NEW_IMAGE)."
+              exit 0
+            fi
+
+            echo "FALHOU: não ficou healthy/ready — revertendo para $PREVIOUS_IMAGE"
+            if [ -n "$PREVIOUS_IMAGE" ]; then
+              echo "WEB_IMAGE=${PREVIOUS_IMAGE}" > .deploy.env
+              docker compose --env-file .env.mariaflor --env-file .deploy.env up -d --no-deps web
+            fi
+            exit 1

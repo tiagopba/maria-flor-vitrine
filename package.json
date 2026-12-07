@@ -7,21 +7,25 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --conditions=react-server --test \"src/lib/fulfillment/__tests__/*.test.ts\" \"src/lib/catalog/__tests__/*.test.ts\" \"src/lib/sellers/__tests__/*.test.ts\" \"src/lib/intake/__tests__/*.test.ts\" \"src/lib/validation/__tests__/*.test.ts\" \"src/lib/db/__tests__/*.test.ts\" \"src/lib/analytics/__tests__/*.test.ts\""
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.5",
     "@supabase/supabase-js": "^2.112.4",
     "clsx": "^2.1.1",
+    "fast-xml-parser": "^5.11.2",
     "lucide-react": "^1.37.0",
     "next": "16.3.3",
     "react": "19.2.8",
     "react-dom": "19.2.8",
     "server-only": "^0.0.1",
     "tailwind-merge": "^3.6.0",
+    "unpdf": "^1.8.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.10",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
