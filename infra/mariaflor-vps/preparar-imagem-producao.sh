@@ -42,12 +42,12 @@ echo "  NEXT_PUBLIC_SUPABASE_URL=${PROD_URL}"
 echo "  NEXT_PUBLIC_META_PIXEL_ID=${PIXEL_ID}"
 echo "  NEXT_PUBLIC_SUPABASE_ANON_KEY=(mesmo ANON_KEY já em uso, não é segredo)"
 
-docker build -f infra/mariaflor-vps/Dockerfile.web \
+docker build -f app/Dockerfile \
   --build-arg NEXT_PUBLIC_SUPABASE_URL="${PROD_URL}" \
   --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${ANON_KEY}" \
   --build-arg NEXT_PUBLIC_META_PIXEL_ID="${PIXEL_ID}" \
   -t mariaflor-web:producao \
-  .
+  app
 
 echo ""
 echo "OK: imagem mariaflor-web:producao pronta (docker images | grep mariaflor-web pra confirmar)."
