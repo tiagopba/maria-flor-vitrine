@@ -43,11 +43,11 @@
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM anon, authenticated, service_role;
 REVOKE INSERT, UPDATE, DELETE ON storage.objects, storage.buckets FROM anon, authenticated, service_role;
 REVOKE EXECUTE ON FUNCTION
-  public.apply_legacy_freight_override,
-  public.approve_fulfillment_intake,
-  public.confirm_google_review_sent,
-  public.edit_fulfillment_intake,
-  public.save_product_size_fit_compatibilities,
-  public.save_product_with_variants,
-  public.set_customer_review_outcome
+  public.apply_legacy_freight_override(p_intake uuid, p_actor uuid),
+  public.approve_fulfillment_intake(p_intake uuid, p_attempt integer, p_record jsonb),
+  public.confirm_google_review_sent(p_record_id uuid, p_message text),
+  public.edit_fulfillment_intake(p_intake uuid, p_patch jsonb, p_reason_code text, p_reason_note text),
+  public.save_product_size_fit_compatibilities(payload jsonb),
+  public.save_product_with_variants(payload jsonb),
+  public.set_customer_review_outcome(p_customer_id uuid, p_outcome text, p_sale_id uuid)
 FROM anon, authenticated, service_role;
