@@ -21,13 +21,27 @@
 name: Deploy Maria Flor (VPS - Homologação)
 
 on:
-  workflow_dispatch: {} # só manual — trocar para push em main é decisão futura separada, só após corte definitivo aprovado
+  workflow_dispatch:
+    inputs:
+      reuse_image_sha:
+        description: "SHA de uma imagem ja publicada no ghcr.io pra reusar (pula build/push) - vazio = builda do commit atual"
+        required: false
+        default: ""
+
+# Sem isso, GITHUB_TOKEN só tem permissao de leitura por padrao (config
+# atual do repositorio) e o push pro ghcr.io falha com "installation not
+# allowed to Create organization package" - confirmado ao vivo nesta
+# sessao. Escopo minimo: so leitura do codigo + escrita de pacotes.
+permissions:
+  contents: read
+  packages: write
 
 env:
   IMAGE_NAME: mariaflor-web
 
 jobs:
   build-and-test:
+    if: ${{ github.event.inputs.reuse_image_sha == '' }}
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.vars.outputs.image }}
@@ -35,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22" # mesma major do Dockerfile.web (node:22-alpine) - Node 20 falhava ao resolver o glob de arquivo do "node --test"
           cache: "npm"
       - run: npm ci
       - run: npm run lint
@@ -43,22 +57,47 @@ jobs:
       - run: npm test
       - run: npm run build
 
-      - name: Define tag da imagem (repo em minúsculas — exigência do ghcr.io)
+      - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
         id: vars
         run: |
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          echo "image=ghcr.io/${REPO_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          # So owner/IMAGE_NAME (2 segmentos) - ghcr.io/<owner>/<repo>/<image>
+          # (3 segmentos) deu "error from registry: denied" no push do
+          # manifest final mesmo com permissions: packages: write (blobs
+          # sobem, manifest nao) - confirmado ao vivo nesta sessao; nome de
+          # pacote aninhado parece exigir conta de organizacao, nao pessoal.
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Build e push da imagem Docker
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-          docker build -f infra/mariaflor-vps/Dockerfile.web -t "${{ steps.vars.outputs.image }}" .
+          # NEXT_PUBLIC_* sao inlinados no bundle do navegador em build time
+          # (ver Dockerfile.web) - sem esses build-args a imagem builda "com
+          # sucesso" mas serve 500 na home real (confirmado ao vivo nesta
+          # sessao). Valores vem de GitHub Variables (nao-secretas, de
+          # proposito - sao publicas no bundle), sempre do Supabase
+          # self-hosted de homologacao, nunca do Supabase Cloud.
+          docker build -f infra/mariaflor-vps/Dockerfile.web \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
+            --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
+            -t "${{ steps.vars.outputs.image }}" .
           docker push "${{ steps.vars.outputs.image }}"
 
   deploy:
     needs: build-and-test
+    if: ${{ always() && (needs.build-and-test.result == 'success' || needs.build-and-test.result == 'skipped') }}
     runs-on: ubuntu-latest
     steps:
+      - name: Define imagem a usar (reusa se reuse_image_sha foi passado)
+        id: image
+        run: |
+          if [ -n "${{ github.event.inputs.reuse_image_sha }}" ]; then
+            OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+            echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.event.inputs.reuse_image_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=${{ needs.build-and-test.outputs.image }}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Deploy via SSH (pull + up + healthcheck + readiness + rollback automático)
         uses: appleboy/ssh-action@v1
         with:
@@ -77,18 +116,24 @@ jobs:
             # necessário pro `docker compose pull` buscar a imagem privada.
             echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
-            NEW_IMAGE="${{ needs.build-and-test.outputs.image }}"
+            NEW_IMAGE="${{ steps.image.outputs.image }}"
             PREVIOUS_IMAGE=$(docker inspect --format='{{index .Config.Image}}' mariaflor-web 2>/dev/null || echo "")
 
             echo "WEB_IMAGE=${NEW_IMAGE}" > .deploy.env
             docker compose --env-file .env.mariaflor --env-file .deploy.env pull web
             docker compose --env-file .env.mariaflor --env-file .deploy.env up -d --no-deps web
 
-            echo "Aguardando healthcheck + /api/ready..."
+            echo "Aguardando healthcheck + /api/ready + home real..."
             OK=""
             for i in $(seq 1 20); do
               HEALTH=$(docker inspect --format='{{.State.Health.Status}}' mariaflor-web 2>/dev/null || echo "starting")
-              if [ "$HEALTH" = "healthy" ] && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/api/ready; then
+              # /api/health e /api/ready nao dependem do Supabase - um deploy
+              # sem NEXT_PUBLIC_SUPABASE_ANON_KEY (ex: build-arg faltando)
+              # passava "healthy"/"ready" mas servia 500 em "/" (confirmado
+              # ao vivo nesta sessao) - por isso tambem testa a home real.
+              if [ "$HEALTH" = "healthy" ] \
+                 && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/api/ready \
+                 && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/; then
                 OK="1"
                 break
               fi
