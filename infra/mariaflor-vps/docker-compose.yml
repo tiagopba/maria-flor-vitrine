@@ -131,7 +131,7 @@ services:
       GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
       GOTRUE_SMTP_USER: ${SMTP_USER}
       GOTRUE_SMTP_PASS: ${SMTP_PASS}
-      GOTRUE_SMTP_SENDER_NAME: "Maria Flor"
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Maria Flor}
       GOTRUE_MAILER_AUTOCONFIRM: "false" # com SMTP real, não precisa autoconfirmar
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
