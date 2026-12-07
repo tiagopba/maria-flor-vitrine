@@ -60,6 +60,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+        env:
+          # Sem isso, "next build" quebra ao prerenderizar qualquer página
+          # pública que leia o catálogo (ex: /novidades) com "Variável de
+          # ambiente NEXT_PUBLIC_SUPABASE_URL não configurada" - mesmo par
+          # de GitHub Variables já usado no build-arg do Docker, abaixo.
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
 
       - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
         id: vars
