@@ -31,8 +31,18 @@
 //   CLOUD_SERVICE_ROLE_KEY=...    (service role da Cloud — NUNCA commitar)
 //
 // Nunca apaga nada na Cloud automaticamente — só insere/atualiza (upsert
-// por "id"). Exclusões feitas na VPS depois do corte precisam de revisão
-// manual (listadas no relatório, nunca aplicadas sozinhas).
+// por "id"). Exclusões feitas na VPS depois do corte são DETECTADAS
+// (comparando o conjunto completo de IDs dos dois lados, não só desde o
+// corte) e listadas no relatório como candidatas — nunca aplicadas
+// sozinhas, sempre exigem revisão manual antes de excluir na Cloud.
+//
+// auth.users: sincronizados via Admin Auth API (criação com o mesmo "id",
+// ou atualização se já existir na Cloud) — não dá pra ler/escrever o
+// schema "auth" por PostgREST direto, só pela API de admin do GoTrue.
+// auth.identities: este app usa só OTP por e-mail (sem senha, sem OAuth),
+// então a identity é recriada automaticamente pelo próprio GoTrue no
+// próximo login depois do rollback — não precisa (e não dá, de forma
+// segura) copiar a linha interna da tabela na mão.
 import fs from "node:fs";
 import path from "node:path";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -153,6 +163,103 @@ async function syncTabela(tabela: string): Promise<Resultado> {
   return { tabela, candidatos: linhas.length, gravados: linhas.length };
 }
 
+// Busca só a coluna "id" de uma tabela, paginado (range), pra poder
+// comparar o conjunto completo dos dois lados sem baixar linha inteira
+// de tabelas grandes (ex: analytics_events tem 200k+ linhas).
+async function fetchAllIds(client: SupabaseClient, tabela: string): Promise<Set<string> | { erro: string }> {
+  const ids = new Set<string>();
+  const PAGE = 5000;
+  let from = 0;
+  for (;;) {
+    const { data, error } = await client
+      .from(tabela)
+      .select("id")
+      .range(from, from + PAGE - 1);
+    if (error) return { erro: error.message };
+    for (const row of data ?? []) ids.add(String((row as { id: unknown }).id));
+    if (!data || data.length < PAGE) break;
+    from += PAGE;
+  }
+  return ids;
+}
+
+type DeletionResultado = { tabela: string; candidatosExclusao: number; exemplos: string[]; erro?: string };
+
+async function findDeletionCandidates(tabela: string): Promise<DeletionResultado> {
+  const [vpsIds, cloudIds] = await Promise.all([fetchAllIds(vps, tabela), fetchAllIds(cloud, tabela)]);
+  if ("erro" in vpsIds) return { tabela, candidatosExclusao: 0, exemplos: [], erro: `VPS: ${vpsIds.erro}` };
+  if ("erro" in cloudIds) return { tabela, candidatosExclusao: 0, exemplos: [], erro: `Cloud: ${cloudIds.erro}` };
+
+  // Existe na Cloud mas não existe mais na VPS = provável exclusão feita
+  // na VPS depois do corte. Nunca excluído automaticamente — só reportado.
+  const soNaCloud = [...cloudIds].filter((id) => !vpsIds.has(id));
+  return { tabela, candidatosExclusao: soNaCloud.length, exemplos: soNaCloud.slice(0, 10) };
+}
+
+type UsuariosResultado = { candidatos: number; gravados: number; erro?: string };
+
+async function syncAuthUsers(): Promise<UsuariosResultado> {
+  // listUsers() não filtra por data — pagina por todos os usuários e
+  // filtra em memória (base de usuários tende a ser pequena comparado
+  // às tabelas de negócio, então isso é seguro).
+  const candidatos: Array<{ id: string; email?: string; phone?: string; user_metadata?: object; app_metadata?: object; email_confirmed_at?: string | null; banned_until?: string | null }> = [];
+  let page = 1;
+  for (;;) {
+    const { data, error } = await vps.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) return { candidatos: 0, gravados: 0, erro: error.message };
+    const users = data?.users ?? [];
+    for (const u of users) {
+      const createdAt = u.created_at ? new Date(u.created_at) : null;
+      const updatedAt = u.updated_at ? new Date(u.updated_at) : null;
+      if ((createdAt && createdAt >= new Date(sinceIso)) || (updatedAt && updatedAt >= new Date(sinceIso))) {
+        candidatos.push({
+          id: u.id,
+          email: u.email,
+          phone: u.phone,
+          user_metadata: u.user_metadata,
+          app_metadata: u.app_metadata,
+          email_confirmed_at: u.email_confirmed_at,
+          banned_until: (u as { banned_until?: string | null }).banned_until,
+        });
+      }
+    }
+    if (users.length < 1000) break;
+    page += 1;
+  }
+
+  if (candidatos.length === 0 || !args.apply) {
+    return { candidatos: candidatos.length, gravados: 0 };
+  }
+
+  let gravados = 0;
+  for (const u of candidatos) {
+    // Tenta atualizar primeiro (usuário pode já existir na Cloud, criado
+    // antes do corte) — só cria novo se updateUserById disser "not found".
+    const { error: updateError } = await cloud.auth.admin.updateUserById(u.id, {
+      email: u.email,
+      phone: u.phone,
+      user_metadata: u.user_metadata,
+      app_metadata: u.app_metadata,
+      ...(u.email_confirmed_at ? { email_confirm: true } : {}),
+      ...(u.banned_until ? { ban_duration: "876000h" } : {}),
+    });
+    if (!updateError) {
+      gravados += 1;
+      continue;
+    }
+    const { error: createError } = await cloud.auth.admin.createUser({
+      id: u.id,
+      email: u.email,
+      phone: u.phone,
+      user_metadata: u.user_metadata,
+      app_metadata: u.app_metadata,
+      email_confirm: Boolean(u.email_confirmed_at),
+    });
+    if (!createError) gravados += 1;
+  }
+  return { candidatos: candidatos.length, gravados };
+}
+
 type StorageResultado = { bucket: string; candidatos: number; enviados: number; erro?: string };
 
 async function syncStorageBucket(bucket: string): Promise<StorageResultado> {
@@ -209,10 +316,32 @@ async function main() {
   }
 
   console.log("");
+  console.log("auth.users (via Admin Auth API):");
+  const usuarios = await syncAuthUsers();
+  if (usuarios.erro) console.log(`  ERRO — ${usuarios.erro}`);
+  else if (args.apply) console.log(`  ${usuarios.gravados}/${usuarios.candidatos} usuário(s) gravado(s) na Cloud`);
+  else console.log(`  ${usuarios.candidatos} usuário(s) candidato(s) (dry-run)`);
   console.log(
-    "ATENÇÃO: este script nunca apaga nada na Cloud. Se algo foi excluído na VPS",
-    "depois do corte, a exclusão correspondente na Cloud precisa ser revisada e",
-    "feita manualmente — comparar os IDs vivos dos dois lados antes de decidir.",
+    "  auth.identities: não sincronizado separadamente — login é só por OTP de",
+    "  e-mail (sem senha/OAuth), então o GoTrue recria a identity sozinho no",
+    "  próximo login depois do rollback.",
+  );
+
+  console.log("");
+  console.log("Candidatos a exclusão (existem na Cloud, não existem mais na VPS — NUNCA excluídos automaticamente):");
+  for (const tabela of tabelas) {
+    const d = await findDeletionCandidates(tabela);
+    if (d.erro) console.log(`  ${d.tabela}: ERRO — ${d.erro}`);
+    else if (d.candidatosExclusao === 0) console.log(`  ${d.tabela}: nenhum`);
+    else console.log(`  ${d.tabela}: ${d.candidatosExclusao} candidato(s) — exemplos: ${d.exemplos.join(", ")}`);
+  }
+
+  console.log("");
+  console.log(
+    "ATENÇÃO: este script nunca apaga nada na Cloud. Os candidatos a exclusão",
+    "listados acima precisam ser revisados e excluídos manualmente, um por um,",
+    "depois de confirmar que a ausência na VPS é mesmo uma exclusão real (e não",
+    "um erro de leitura/paginação).",
   );
 }
 

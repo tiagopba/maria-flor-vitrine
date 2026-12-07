@@ -183,6 +183,89 @@ lugar, tráfego pode continuar chegando nos dois lados por um tempo. Plano:
    qualquer desativação da Vercel/Cloud (nunca cancelar sem autorização
    nova e separada, mesmo depois do corte confirmado estável).
 
+## 6. Checklist definitivo de corte (execução — só com aprovação final)
+
+Consolida §§1–5 num checklist único de execução, na ordem em que cada
+item deve ser marcado. Nenhum item aqui foi executado — é a lista a
+seguir literalmente no dia aprovado do corte.
+
+### 6.1 Sincronização completa (antes do corte)
+
+- [ ] Rodar a sincronização incremental final Cloud → VPS (§2, passos 1–4)
+      com a Cloud ainda recebendo tráfego normal.
+- [ ] Confirmar 100% de paridade (contagem + hash) nas ~35 tabelas via
+      `scratchpad/verify-table.js` (mesmo script já usado na carga inicial).
+- [ ] Confirmar paridade de Storage (os 4 buckets: `products`,
+      `fulfillment-documents`, `institutional`, `categories`).
+- [ ] Confirmar que `.env.rollback` (credenciais VPS/Cloud pro script de
+      rollback, §4 item 3) está pronto pra ser criado na hora, se precisar
+      — nunca preenchido de antemão.
+
+### 6.2 Controle de escritas concorrentes (janela do corte)
+
+O risco real não é a sincronização em si — é alguém escrever (nova venda,
+cadastro, upload) na Cloud **depois** do instante da sincronização final
+e **antes** do DNS propagar totalmente para a VPS, criando um dado que a
+VPS nunca recebe por carga incremental. Mitigação, na ordem:
+
+- [ ] Imediatamente antes de rodar a sincronização final do §2, colocar a
+      Vercel em **modo manutenção** (página estática substituindo a app —
+      mecanismo reversível, sem alterar DNS nem desativar o projeto: ex.
+      `maintenanceMode` do próprio Vercel ou uma rota catch-all temporária)
+      — bloqueia **novas escritas** na Cloud a partir deste instante exato
+      (= o `--since` a registrar para o script de rollback, §4 item 3).
+- [ ] Só então rodar a sincronização final (§2) — com a Cloud já somente
+      leitura, não há mais escrita concorrente possível nesse lado.
+- [ ] Trocar o DNS (§3.2) com a Vercel ainda em modo manutenção.
+- [ ] Depois que o healthcheck/readiness da VPS confirmar tráfego real
+      chegando (§6.4), **manter a Vercel em modo manutenção** (não
+      reativar a app) durante toda a janela de observação (§4 item 2) —
+      isso garante que nenhuma escrita nova aconteça na Cloud por engano
+      enquanto a VPS é a fonte de verdade. Reativar a app na Vercel só
+      seria necessário num rollback real.
+- [ ] Se o rollback for acionado durante a janela de observação: reverter
+      o DNS (minutos, TTL baixo) e **só depois** tirar a Vercel do modo
+      manutenção — nessa ordem, pra nunca ter os dois lados aceitando
+      escrita ao mesmo tempo.
+
+### 6.3 DNS e HTTPS
+
+- [ ] TTL do registro A/CNAME já reduzido (ex. 300s) dias antes (§3.2).
+- [ ] Caddyfile de produção criado e validado (`caddy validate`) com o
+      domínio oficial, sem allowlist de IP, com `header_up Host
+      realtime-dev` já incluído (§3.1).
+- [ ] Confirmar HTTPS automático (Let's Encrypt via Caddy) emitido e
+      válido para `www.modamariaflor.com.br` **antes** de apontar o DNS
+      de verdade (testável apontando o Caddy pro domínio com o DNS ainda
+      na Vercel, via `curl --resolve` local, sem afetar usuários reais).
+- [ ] Trocar o registro A/CNAME oficial pra `187.53.121.88` (ação do
+      usuário — nunca eu, regra inquebrável desta migração).
+- [ ] Confirmar propagação (`dig`/`nslookup` de fora da VPS) e certificado
+      servido corretamente no domínio real.
+
+### 6.4 Monitoramento (durante e depois do corte)
+
+- [ ] Observação ativa de `/api/health` e `/api/ready` nos primeiros
+      minutos após a troca de DNS.
+- [ ] Observação dos logs de `mariaflor-auth` por volume anormal de erro
+      de sessão expirada (efeito esperado da troca de JWT secret, §3.4 —
+      não é regressão).
+- [ ] Confirmar Pixel/CAPI reportando eventos reais (depois do item 5 do
+      §1 estar validado com Test Event Code).
+- [ ] Confirmar backup diário (`backup.sh`) continua rodando normalmente
+      na VPS como único ponto de produção.
+- [ ] Alerta externo de healthcheck (§3.5) — recomendado, não bloqueante;
+      decidir canal (e-mail/SMS/webhook) com o usuário antes do corte, se
+      for configurado.
+
+### 6.5 Confirmação de prontidão
+
+Este documento (§1–6) cobre sincronização, controle de escrita
+concorrente, DNS, HTTPS e monitoramento. Os itens que ainda bloqueiam o
+corte em si (não o preparo) são exatamente os da tabela do §1 marcados
+🟡/⬜ — nenhuma ação adicional de preparo é necessária além de resolvê-los
+e, no dia aprovado, seguir os checklists 6.1–6.4 em ordem.
+
 ---
 
 Documentação relacionada: [`docs/vps-migration-data-cutover.md`](vps-migration-data-cutover.md) ·
