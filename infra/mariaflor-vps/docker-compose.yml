@@ -91,6 +91,30 @@ services:
     # Sem publicar porta no host — só os outros serviços deste compose
     # falam com ele, dentro de mariaflor_net. Nunca entra em caddy_sites.
 
+  # ── Templates de e-mail do Auth (sidecar estático) ──────────────────────
+  # GoTrue só aceita template de e-mail via HTTP(S) em tempo de envio (sem
+  # suporte a file:///caminho local — confirmado no código-fonte do GoTrue,
+  # internal/mailer/templatemailer/template.go) e sua própria SITE_URL
+  # (homolog, atrás do allowlist de IP do Caddy) não é alcançável pelo
+  # próprio container. Sidecar dedicado, só em mariaflor_net (nunca em
+  # caddy_sites — nunca exposto publicamente), serve os HTMLs via
+  # http://mariaflor-mail-templates/<arquivo>.html.
+  mail-templates:
+    image: caddy:2-alpine
+    container_name: mariaflor-mail-templates
+    restart: unless-stopped
+    networks: [mariaflor_net]
+    volumes:
+      - ./email-templates:/usr/share/caddy:ro
+    deploy:
+      resources:
+        limits:
+          memory: 32M
+          cpus: "0.1"
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
   # ── Auth (GoTrue) ──────────────────────────────────────────────────────
   auth:
     image: supabase/gotrue:v2.198.0
@@ -99,6 +123,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      mail-templates:
+        condition: service_started
     networks: [mariaflor_net, caddy_sites]
     <<: *mariaflor-env
     environment:
@@ -133,6 +159,19 @@ services:
       GOTRUE_SMTP_PASS: ${SMTP_PASS}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-Maria Flor}
       GOTRUE_MAILER_AUTOCONFIRM: "false" # com SMTP real, não precisa autoconfirmar
+      # Sem isso, GoTrue usa o template/assunto/tamanho/validade PADRÃO dele
+      # (link "Sign in" em inglês, 6 dígitos, 24h) em vez da configuração
+      # real da Supabase Cloud de produção (código de 8 dígitos em
+      # português, 1h) — reproduzida aqui a partir do template "Magic link
+      # or OTP" do projeto Cloud (erro real encontrado e corrigido ao vivo
+      # em 2026-12-07: o primeiro e-mail de teste veio com link, não
+      # código). EMAIL_OTP_LENGTH em src/lib/leads/otp-constants.ts já
+      # assume 8 dígitos — sem GOTRUE_MAILER_OTP_LENGTH=8 a verificação no
+      # app quebraria mesmo com o SMTP funcionando.
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: "http://mariaflor-mail-templates/magic-link.html"
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: "Seu código de confirmação — Maria Flor"
+      GOTRUE_MAILER_OTP_EXP: "3600"
+      GOTRUE_MAILER_OTP_LENGTH: "8"
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
       interval: 10s
