@@ -26,6 +26,28 @@
 --
 -- SELECT continua liberado em tudo — a sincronização final só lê da
 -- Cloud, nunca é afetada.
+--
+-- Funções SECURITY DEFINER: achado real nesta sessão (apontado pelo
+-- usuário) — essas rodam com o privilégio do OWNER (postgres), não do
+-- chamador, então o REVOKE de tabela acima NÃO as bloqueia. Confirmado
+-- via pg_proc.prosecdef + grep no código (src/**/*.ts, chamadas
+-- .rpc(...)) quais são SECURITY DEFINER e escrevem dado de negócio —
+-- revogadas abaixo. is_admin/is_catalog_editor_or_admin (também
+-- SECURITY DEFINER, só leitura, usadas dentro de policy de RLS) e
+-- try_claim_otp_send/try_claim_email_otp_send/
+-- try_claim_otp_verify_attempt (escrevem só em otp_rate_limits, estado
+-- efêmero já fora do escopo da sincronização) ficam de fora de propósito
+-- — revogá-las quebraria leitura via RLS e login/OTP pra todo mundo,
+-- inclusive pra quem só for acompanhar a loja durante a janela.
 
 REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM anon, authenticated, service_role;
 REVOKE INSERT, UPDATE, DELETE ON storage.objects, storage.buckets FROM anon, authenticated, service_role;
+REVOKE EXECUTE ON FUNCTION
+  public.apply_legacy_freight_override,
+  public.approve_fulfillment_intake,
+  public.confirm_google_review_sent,
+  public.edit_fulfillment_intake,
+  public.save_product_size_fit_compatibilities,
+  public.save_product_with_variants,
+  public.set_customer_review_outcome
+FROM anon, authenticated, service_role;
