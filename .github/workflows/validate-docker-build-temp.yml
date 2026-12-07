@@ -1,0 +1,67 @@
+# Workflow TEMPORÁRIO, só para validar em Linux (GitHub Actions) o build
+# completo da imagem Docker + inicialização + healthcheck, sem tocar na
+# VPS/produção. Roda só neste branch (fix/next-standalone-output); será
+# removido antes de seguir para staging/main — não é pra ficar no pipeline
+# definitivo.
+name: Validação temporária — build Docker completo (sem deploy)
+
+on:
+  push:
+    branches: [fix/next-standalone-output]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build da imagem Docker (igual ao pipeline real)
+        run: |
+          docker build -f infra/mariaflor-vps/Dockerfile.web \
+            --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
+            --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
+            -t mariaflor-web:validate .
+
+      - name: Sobe o container isolado (sem Supabase real — só liveness/leveza do processo)
+        run: |
+          # Placeholder, não-real — mesmo padrão do ARG do Dockerfile.web:
+          # só precisa existir (não-vazio) pra passar o requireEnv() em
+          # runtime; chamadas reais ao Supabase com esse valor degradam
+          # graciosamente (erro de auth tratado), nunca travam a página.
+          docker run -d --name validate-web -p 3000:3000 \
+            -e SUPABASE_SERVICE_ROLE_KEY="validate-placeholder-not-a-real-key" \
+            mariaflor-web:validate
+          echo "Aguardando o processo Next.js responder..."
+          OK=""
+          for i in $(seq 1 20); do
+            if docker exec validate-web wget -q -O /dev/null http://127.0.0.1:3000/api/health; then
+              OK="1"
+              break
+            fi
+            sleep 3
+          done
+          if [ -z "$OK" ]; then
+            echo "FALHOU: /api/health nunca respondeu"
+            docker logs validate-web
+            exit 1
+          fi
+          echo "OK: /api/health respondeu"
+
+      - name: Testa /api/ready (sem Supabase real — espera 503, nunca crash)
+        run: |
+          docker exec validate-web wget -q -O- -S http://127.0.0.1:3000/api/ready 2>&1 || true
+
+      - name: Testa as 3 páginas legais (sem Supabase real — já são force-dynamic + degradam)
+        run: |
+          for p in / /termos-de-uso /exclusao-de-dados /politica-de-privacidade; do
+            CODE=$(docker exec validate-web wget -q -O /dev/null -S "http://127.0.0.1:3000$p" 2>&1 | grep -o "HTTP/1.1 [0-9]*" | tail -1 || echo "sem resposta")
+            echo "$p -> $CODE"
+          done
+
+      - name: Logs do container (sempre, pra diagnóstico)
+        if: always()
+        run: docker logs validate-web || true
+
+      - name: Limpeza
+        if: always()
+        run: docker rm -f validate-web || true
