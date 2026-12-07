@@ -56,15 +56,14 @@ const EXPIRES_IN_DAYS = 30;
  * pode ficar bloqueado por causa disso; a mensagem simplesmente sai sem o
  * link de fotos até a tabela existir.
  *
- * Usa `fetch` direto (não o client @supabase/supabase-js) deliberadamente:
- * no self-host da VPS, essa chamada especificamente vinha falhando sempre
- * (token sempre null) sem nenhum erro aparecer nos logs do container nem
- * no Postgres — nunca chegava a sair do processo Next.js. As outras
- * chamadas supabase-js na mesma Server Action (produtos, vendedora)
- * funcionavam normalmente. Trocar só esta por fetch cru elimina qualquer
- * interação específica do client/patch de fetch do Next com esta chamada,
- * e garante (via timeout + log explícito do status/corpo da resposta) que
- * uma falha real sempre fica visível nos logs.
+ * Usa `node:http`/`node:https` cru (nem o client @supabase/supabase-js, nem
+ * `fetch`) deliberadamente: no self-host da VPS, essa chamada especificamente
+ * vinha falhando sempre (token sempre null) sem nenhum erro aparecer nos logs
+ * do container nem no Postgres — nunca chegava a sair do processo Next.js,
+ * mesmo depois de trocar para `fetch` cru. As outras chamadas supabase-js na
+ * mesma Server Action (produtos, vendedora) funcionavam normalmente. Usar o
+ * módulo `http`/`https` do Node elimina qualquer patch de fetch feito pelo
+ * Next.js (Data Cache / Request Memoization) nesta chamada específica.
  */
 export async function createSharedSelection(
   items: SharedSelectionItem[],
@@ -77,24 +76,16 @@ export async function createSharedSelection(
 
   try {
     const serviceRoleKey = supabaseServiceRoleKey();
-    const response = await fetch(`${supabaseServerUrl()}/rest/v1/shared_selections`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        apikey: serviceRoleKey,
-        Authorization: `Bearer ${serviceRoleKey}`,
-        Prefer: "return=minimal",
-      },
-      body: JSON.stringify({ token, items, session_id: sessionId, expires_at: expiresAt }),
-      cache: "no-store",
-      signal: AbortSignal.timeout(8000),
-    });
+    const { status, body: responseBody } = await postJson(
+      `${supabaseServerUrl()}/rest/v1/shared_selections`,
+      serviceRoleKey,
+      { token, items, session_id: sessionId, expires_at: expiresAt }
+    );
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => "");
+    if (status < 200 || status >= 300) {
       console.error(
-        `[createSharedSelection] falha ao criar seleção compartilhável (HTTP ${response.status}):`,
-        body
+        `[createSharedSelection] falha ao criar seleção compartilhável (HTTP ${status}):`,
+        responseBody
       );
       return null;
     }
