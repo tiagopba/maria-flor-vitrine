@@ -4,10 +4,17 @@
 # storage e web — ver docker-compose.yml, API_EXTERNAL_URL/GOTRUE_SITE_URL/
 # GOTRUE_URI_ALLOW_LIST/STORAGE_PUBLIC_URL/NEXT_PUBLIC_SUPABASE_URL, todos
 # derivados dessa única variável), confirma Pixel real + sem Test Event
-# Code, rebuilda a imagem web com os build-args corretos, e recria
-# auth -> storage -> web nessa ordem, com healthcheck e rollback
-# automático se algo não ficar saudável. Nunca um `restart`. Não toca no
-# DeskComm nem em nenhum outro container fora do prefixo mariaflor-.
+# Code, e recria auth -> storage -> web nessa ordem usando a imagem já
+# pré-buildada por preparar-imagem-producao.sh (NENHUM build acontece
+# aqui — de propósito, pra esta etapa ser rápida dentro da janela de
+# manutenção), com healthcheck e rollback automático se algo não ficar
+# saudável. Nunca um `restart`. Não toca no DeskComm nem em nenhum outro
+# container fora do prefixo mariaflor-.
+#
+# Pré-requisito: já ter rodado preparar-imagem-producao.sh (builda
+# "mariaflor-web:producao" antecipadamente, sem afetar o homolog em
+# funcionamento) — se a imagem não existir, este script falha rápido no
+# passo 4, antes de tocar em qualquer container.
 #
 # IMPORTANTE SOBRE SEQUÊNCIA (ler antes de rodar):
 #   Depois de rodar este script, auth/storage/web passam a responder com
@@ -95,8 +102,13 @@ if ! docker compose --env-file "$ENV_FILE" config --quiet; then
   exit 1
 fi
 
-echo "=== 4/6: rebuild da imagem web (build-args vêm do .env.mariaflor) ==="
-docker compose --env-file "$ENV_FILE" build web
+echo "=== 4/6: usando a imagem já pré-buildada (sem build agora) ==="
+if ! docker image inspect mariaflor-web:producao >/dev/null 2>&1; then
+  echo "ERRO: imagem mariaflor-web:producao não existe — rode preparar-imagem-producao.sh primeiro." >&2
+  cp -p "$BACKUP" "$ENV_FILE"
+  exit 1
+fi
+echo "WEB_IMAGE=mariaflor-web:producao" > "${DEPLOY_DIR}/.deploy.env"
 
 wait_healthy() {
   name="$1"
@@ -122,7 +134,7 @@ wait_healthy mariaflor-auth || rollback
 docker compose --env-file "$ENV_FILE" up -d --no-deps storage
 wait_healthy mariaflor-storage || rollback
 
-docker compose --env-file "$ENV_FILE" up -d --no-deps web
+docker compose --env-file "$ENV_FILE" --env-file "${DEPLOY_DIR}/.deploy.env" up -d --no-deps web
 if wait_healthy mariaflor-web \
   && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/api/ready \
   && docker exec mariaflor-web wget -q -O /dev/null http://127.0.0.1:3000/; then
