@@ -103,7 +103,11 @@ const TABELAS: TabelaConfig[] = [
   { nome: "analytics_events", pk: "id", metodo: "incremental", timestampCols: ["created_at"] },
 ];
 
-const PAGE = 2000;
+// 1000 = limite real do PostgREST por request (confirmado ao vivo nesta
+// sessao: range() com tamanho maior que isso e silenciosamente truncado
+// pelo servidor para 1000 linhas, sem erro - usar um PAGE maior faria o
+// loop de paginacao parar cedo demais, pensando que a tabela acabou).
+const PAGE = 1000;
 
 function usage(message?: string): never {
   if (message) console.error(`Erro: ${message}\n`);
@@ -187,12 +191,20 @@ const tabelas = TABELAS.filter((t) => tabelasAlvo.includes(t.nome));
 async function fetchPaginado(
   client: SupabaseClient,
   tabela: string,
+  pk: string,
   filtroOr?: string,
 ): Promise<{ rows: Record<string, unknown>[] } | { erro: string }> {
   const rows: Record<string, unknown>[] = [];
   let from = 0;
   for (;;) {
-    let q = client.from(tabela).select("*").range(from, from + PAGE - 1);
+    // ORDER BY explícito é obrigatório aqui: sem ele, o Postgres não
+    // garante a mesma ordem entre requests paginados separados — duas
+    // páginas podem repetir ou pular linhas, produzindo "divergências"
+    // fantasmas (confirmado ao vivo nesta sessão: sem order(), tabelas
+    // com milhares de linhas reportavam ~600 "só num lado" que eram, na
+    // verdade, as MESMAS linhas, presentes nos dois lados, só perdidas
+    // pela paginação instável).
+    let q = client.from(tabela).select("*").order(pk, { ascending: true }).range(from, from + PAGE - 1);
     if (filtroOr) q = q.or(filtroOr);
     const { data, error } = await q;
     if (error) return { erro: error.message };
@@ -207,7 +219,8 @@ async function fetchAllIds(client: SupabaseClient, tabela: string, pk: string): 
   const ids = new Set<string>();
   let from = 0;
   for (;;) {
-    const { data, error } = await client.from(tabela).select(pk).range(from, from + PAGE - 1);
+    // Mesmo motivo do order() em fetchPaginado acima.
+    const { data, error } = await client.from(tabela).select(pk).order(pk, { ascending: true }).range(from, from + PAGE - 1);
     if (error) return { erro: error.message };
     for (const row of data ?? []) ids.add(String((row as unknown as Record<string, unknown>)[pk]));
     if (!data || data.length < PAGE) break;
@@ -228,7 +241,7 @@ type Resultado = {
 
 async function syncIncremental(cfg: TabelaConfig): Promise<Resultado> {
   const filtro = (cfg.timestampCols ?? []).map((c) => `${c}.gte.${sinceIso}`).join(",");
-  const r = await fetchPaginado(cloud, cfg.nome, filtro);
+  const r = await fetchPaginado(cloud, cfg.nome, cfg.pk, filtro);
   if ("erro" in r) return { tabela: cfg.nome, candidatos: 0, gravados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: r.erro };
 
   let gravados = 0;
@@ -247,7 +260,7 @@ async function syncIncremental(cfg: TabelaConfig): Promise<Resultado> {
 }
 
 async function syncFull(cfg: TabelaConfig): Promise<Resultado> {
-  const [origem, destino] = await Promise.all([fetchPaginado(cloud, cfg.nome), fetchPaginado(vps, cfg.nome)]);
+  const [origem, destino] = await Promise.all([fetchPaginado(cloud, cfg.nome, cfg.pk), fetchPaginado(vps, cfg.nome, cfg.pk)]);
   if ("erro" in origem) return { tabela: cfg.nome, candidatos: 0, gravados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: `Cloud: ${origem.erro}` };
   if ("erro" in destino) return { tabela: cfg.nome, candidatos: 0, gravados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, exemplosExclusao: [], erro: `VPS: ${destino.erro}` };
 
@@ -377,15 +390,44 @@ type StorageResultado = {
   erro?: string;
 };
 
-async function syncStorageBucket(bucket: string): Promise<StorageResultado> {
-  const [origem, destino] = await Promise.all([
-    cloud.storage.from(bucket).list("", { limit: 10000 }),
-    vps.storage.from(bucket).list("", { limit: 10000 }),
-  ]);
-  if (origem.error) return { bucket, candidatos: 0, enviados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, erro: `Cloud: ${origem.error.message}` };
-  if (destino.error) return { bucket, candidatos: 0, enviados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, erro: `VPS: ${destino.error.message}` };
+interface ObjetoStorage {
+  name: string;
+  updated_at?: string | null;
+  created_at?: string | null;
+}
 
-  const candidatos = (origem.data ?? []).filter((obj) => {
+// A API de Storage do Supabase também trunca list() em 1000 objetos por
+// request (mesmo limite do PostgREST) e, sem sortBy explícito, a ordem
+// entre requests paginados separados não é garantida — mesmos dois
+// problemas já encontrados e corrigidos nas tabelas (ver fetchPaginado/
+// fetchAllIds acima). Confirmado ao vivo nesta sessão: list({limit:10000})
+// numa chamada só devolvia uma contagem incompleta e inconsistente do
+// bucket "products" (1500 de ~2854 reais). Esta função pagina de verdade,
+// por offset, com ordenação explícita por nome.
+async function listarBucketCompleto(client: SupabaseClient, bucket: string): Promise<ObjetoStorage[] | { erro: string }> {
+  const objetos: ObjetoStorage[] = [];
+  let offset = 0;
+  const LIMIT = 1000;
+  for (;;) {
+    const { data, error } = await client.storage.from(bucket).list("", {
+      limit: LIMIT,
+      offset,
+      sortBy: { column: "name", order: "asc" },
+    });
+    if (error) return { erro: error.message };
+    objetos.push(...(data ?? []));
+    if (!data || data.length < LIMIT) break;
+    offset += LIMIT;
+  }
+  return objetos;
+}
+
+async function syncStorageBucket(bucket: string): Promise<StorageResultado> {
+  const [origem, destino] = await Promise.all([listarBucketCompleto(cloud, bucket), listarBucketCompleto(vps, bucket)]);
+  if ("erro" in origem) return { bucket, candidatos: 0, enviados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, erro: `Cloud: ${origem.erro}` };
+  if ("erro" in destino) return { bucket, candidatos: 0, enviados: 0, exclusoesCandidatas: 0, exclusoesAplicadas: 0, erro: `VPS: ${destino.erro}` };
+
+  const candidatos = origem.filter((obj) => {
     const t = obj.updated_at ?? obj.created_at;
     return t && new Date(t) >= new Date(sinceIso);
   });
@@ -400,8 +442,8 @@ async function syncStorageBucket(bucket: string): Promise<StorageResultado> {
     }
   }
 
-  const origemNomes = new Set((origem.data ?? []).map((o) => o.name));
-  const soNaVps = (destino.data ?? []).filter((o) => !origemNomes.has(o.name));
+  const origemNomes = new Set(origem.map((o) => o.name));
+  const soNaVps = destino.filter((o) => !origemNomes.has(o.name));
   let exclusoesAplicadas = 0;
   if (args.applyDeletions && soNaVps.length > 0) {
     const { error } = await vps.storage.from(bucket).remove(soNaVps.map((o) => o.name));

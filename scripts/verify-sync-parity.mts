@@ -107,7 +107,11 @@ const cloud: SupabaseClient = createClient(cloudUrl, cloudKey, { auth: { persist
 const vps: SupabaseClient = createClient(vpsUrl, vpsKey, { auth: { persistSession: false } });
 
 const tabelas = (args.tables ? args.tables.split(",").map((t) => t.trim()) : TABELAS_PADRAO).filter(Boolean);
-const PAGE = 2000;
+// 1000 = limite real do PostgREST por request (confirmado ao vivo nesta
+// sessao: range() com tamanho maior que isso e silenciosamente truncado
+// pelo servidor para 1000 linhas, sem erro - usar um PAGE maior faria o
+// loop de paginacao parar cedo demais, pensando que a tabela acabou).
+const PAGE = 1000;
 
 async function contar(client: SupabaseClient, tabela: string): Promise<number | { erro: string }> {
   const { count, error } = await client.from(tabela).select("*", { count: "exact", head: true });
@@ -138,7 +142,11 @@ async function buscarIds(client: SupabaseClient, tabela: string, pk: string): Pr
   const ids = new Set<string>();
   let from = 0;
   for (;;) {
-    const { data, error } = await client.from(tabela).select(pk).range(from, from + PAGE - 1);
+    // ORDER BY explícito é obrigatório — sem ele, paginação por range()
+    // entre requests separados não tem ordem garantida (achado real nesta
+    // sessão: produzia "divergências" fantasmas de centenas de linhas que
+    // na verdade existiam nos dois lados).
+    const { data, error } = await client.from(tabela).select(pk).order(pk, { ascending: true }).range(from, from + PAGE - 1);
     if (error) return { erro: error.message };
     for (const row of data ?? []) ids.add(String((row as unknown as Record<string, unknown>)[pk]));
     if (!data || data.length < PAGE) break;
@@ -200,29 +208,51 @@ async function verificarTabela(tabela: string): Promise<void> {
   );
 }
 
+interface ObjetoStorage {
+  name: string;
+}
+
+// Mesmo limite de 1000/request e mesma exigência de ordenação explícita
+// das tabelas (ver buscarIds acima) — a API de Storage tem o mesmo
+// comportamento. Confirmado ao vivo nesta sessão: list({limit:10000}) numa
+// chamada só devolvia contagem incompleta e inconsistente (1500 de ~2854
+// reais no bucket "products").
+async function listarBucketCompleto(client: SupabaseClient, bucket: string): Promise<ObjetoStorage[] | { erro: string }> {
+  const objetos: ObjetoStorage[] = [];
+  let offset = 0;
+  const LIMIT = 1000;
+  for (;;) {
+    const { data, error } = await client.storage.from(bucket).list("", { limit: LIMIT, offset, sortBy: { column: "name", order: "asc" } });
+    if (error) return { erro: error.message };
+    objetos.push(...(data ?? []));
+    if (!data || data.length < LIMIT) break;
+    offset += LIMIT;
+  }
+  return objetos;
+}
+
 async function verificarStorage(): Promise<void> {
   console.log("");
-  console.log("Storage (contagem de objetos por bucket):");
+  console.log("Storage (contagem + nomes de objetos por bucket):");
   const buckets = ["products", "fulfillment-documents", "institutional", "categories"];
   for (const bucket of buckets) {
-    const [origem, destino] = await Promise.all([
-      cloud.storage.from(bucket).list("", { limit: 10000 }),
-      vps.storage.from(bucket).list("", { limit: 10000 }),
-    ]);
-    if (origem.error || destino.error) {
-      console.log(`  ${bucket}: ERRO — ${origem.error?.message ?? destino.error?.message}`);
+    const [origem, destino] = await Promise.all([listarBucketCompleto(cloud, bucket), listarBucketCompleto(vps, bucket)]);
+    if ("erro" in origem || "erro" in destino) {
+      console.log(`  ${bucket}: ERRO — ${"erro" in origem ? origem.erro : (destino as { erro: string }).erro}`);
       continue;
     }
-    const n1 = origem.data?.length ?? 0;
-    const n2 = destino.data?.length ?? 0;
-    if (n1 === n2) {
-      console.log(`  ${bucket}: OK (${n1} objeto(s) nos dois lados)`);
+    const nomesCloud = new Set(origem.map((o) => o.name));
+    const nomesVps = new Set(destino.map((o) => o.name));
+    const soNaCloud = [...nomesCloud].filter((n) => !nomesVps.has(n));
+    const soNaVps = [...nomesVps].filter((n) => !nomesCloud.has(n));
+    // Checa nomes sempre, não só quando a contagem diverge — duas listas do
+    // mesmo tamanho podem ainda ter conteúdo diferente.
+    if (soNaCloud.length === 0 && soNaVps.length === 0) {
+      console.log(`  ${bucket}: OK (${origem.length} objeto(s) idênticos nos dois lados)`);
     } else {
-      const nomesCloud = new Set((origem.data ?? []).map((o) => o.name));
-      const nomesVps = new Set((destino.data ?? []).map((o) => o.name));
-      const soNaCloud = [...nomesCloud].filter((n) => !nomesVps.has(n));
-      const soNaVps = [...nomesVps].filter((n) => !nomesCloud.has(n));
-      console.log(`  ${bucket}: DIVERGE (Cloud=${n1}, VPS=${n2}) — só na Cloud: ${soNaCloud.slice(0, 5).join(", ")}; só na VPS: ${soNaVps.slice(0, 5).join(", ")}`);
+      console.log(
+        `  ${bucket}: DIVERGE (Cloud=${origem.length}, VPS=${destino.length}) — só na Cloud: ${soNaCloud.length} (${soNaCloud.slice(0, 5).join(", ")}); só na VPS: ${soNaVps.length} (${soNaVps.slice(0, 5).join(", ")})`,
+      );
     }
   }
 }
