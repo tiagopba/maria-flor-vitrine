@@ -1,7 +1,44 @@
 import "server-only";
+import * as http from "node:http";
+import * as https from "node:https";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { generateSelectionToken } from "@/lib/selections/token";
 import { supabaseServerUrl, supabaseServiceRoleKey } from "@/lib/supabase/env";
+
+/**
+ * POST via `node:http`/`node:https` cru, nunca `fetch` — ver comentário
+ * grande abaixo em `createSharedSelection` sobre o porquê.
+ */
+function postJson(url: string, serviceRoleKey: string, payload: unknown): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    const lib = target.protocol === "https:" ? https : http;
+    const body = JSON.stringify(payload);
+    const req = lib.request(
+      target,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": Buffer.byteLength(body),
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          Prefer: "return=minimal",
+        },
+        timeout: 8000,
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (chunk) => (data += chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: data }));
+      }
+    );
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", reject);
+    req.write(body);
+    req.end();
+  });
+}
 
 export interface SharedSelectionItem {
   product_id: string;
