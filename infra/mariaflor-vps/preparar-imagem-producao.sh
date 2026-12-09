@@ -37,6 +37,20 @@ if [ -z "$ANON_KEY" ]; then
   exit 1
 fi
 
+# Guarda contra regressão silenciosa do Pixel: já aconteceu uma vez (2026-12-09)
+# a cópia de deploy do Dockerfile ficar desatualizada em relação a
+# infra/mariaflor-vps/Dockerfile.web e não ter o ARG/ENV do Pixel — o
+# --build-arg abaixo era então silenciosamente ignorado pelo Docker (nenhum
+# erro, nenhum warning visível no log padrão) e o Pixel nunca entrava no
+# bundle do navegador nem no CAPI (ambos leem a mesma NEXT_PUBLIC_META_PIXEL_ID
+# inlinada em build time). Falhar alto aqui ANTES do build, não depois.
+if ! grep -q 'ARG NEXT_PUBLIC_META_PIXEL_ID' app/Dockerfile; then
+  echo "ERRO: app/Dockerfile não declara ARG NEXT_PUBLIC_META_PIXEL_ID — o" >&2
+  echo "--build-arg do Pixel seria ignorado em silêncio pelo Docker. Sincronize" >&2
+  echo "app/Dockerfile com infra/mariaflor-vps/Dockerfile.web antes de buildar." >&2
+  exit 1
+fi
+
 echo "Buildando mariaflor-web:producao com:"
 echo "  NEXT_PUBLIC_SUPABASE_URL=${PROD_URL}"
 echo "  NEXT_PUBLIC_META_PIXEL_ID=${PIXEL_ID}"
