@@ -1,16 +1,31 @@
-# Pipeline ATIVO — deploy de PRODUÇÃO (/home/mariaflor-deploy/mariaflor
-# na VPS própria). Esse mesmo diretório/VPS foi promovido de homologação
-# para produção oficial em 2026-12-07 (corte definitivo Vercel/Supabase
-# Cloud -> self-host); Vercel/Supabase Cloud ficam só como contingência
-# por 7 dias, pausados, não recebendo mais tráfego real. As variáveis
-# NEXT_PUBLIC_SUPABASE_URL/ANON_KEY abaixo (GitHub Variables, não-secretas
-# de propósito) já apontam para o domínio oficial www.modamariaflor.com.br
-# — mantenha-as assim; nunca volte a apontar para o antigo domínio de
-# homologação. Disparo exclusivamente manual (workflow_dispatch) — nenhum
-# push aciona deploy automaticamente. Build acontece aqui (GitHub
-# Actions), nunca na VPS, por pedido explícito do usuário. Nada aqui
-# altera DNS oficial, cancela Vercel/Supabase Cloud ou toca no DeskComm
-# (outro docker-compose, outra pasta, outro host).
+# Pipeline ATIVO — deploy DEFINITIVO de PRODUÇÃO
+# (/home/mariaflor-deploy/mariaflor na VPS própria). Esse mesmo diretório/VPS
+# foi promovido de homologação para produção oficial em 2026-12-07 (corte
+# definitivo Vercel/Supabase Cloud -> self-host); Vercel/Supabase Cloud ficam
+# só como contingência por 7 dias, pausados, não recebendo mais tráfego real.
+# As variáveis NEXT_PUBLIC_SUPABASE_URL/ANON_KEY/META_PIXEL_ID abaixo (GitHub
+# Variables, não-secretas de propósito, pois são inlinadas e ficam públicas
+# no bundle do navegador) já apontam para o domínio oficial
+# www.modamariaflor.com.br e o Pixel real (820647316924811) — mantenha-as
+# assim; nunca volte a apontar para o antigo domínio de homologação.
+#
+# Disparo: automático a cada push/merge em "main" (único branch que vira
+# produção) OU manual (workflow_dispatch, útil pra reexecutar um deploy ou
+# reusar uma imagem já publicada via reuse_image_sha). Build acontece
+# exclusivamente aqui (GitHub Actions), nunca na VPS, por pedido explícito do
+# usuário — a VPS só faz `docker compose pull` + `up`. `concurrency` abaixo
+# impede dois deploys simultâneos (uma segunda execução espera a primeira
+# terminar, nunca roda em paralelo). Nada aqui altera DNS oficial, cancela
+# Vercel/Supabase Cloud ou toca no DeskComm (outro docker-compose, outra
+# pasta, outro host).
+#
+# Gate do Pixel: depois do build, o job verifica que
+# NEXT_PUBLIC_META_PIXEL_ID realmente entrou no bundle compilado
+# (.next/static) ANTES de publicar a imagem no ghcr.io ou disparar o deploy.
+# Isso existe porque esse exato cenário (Dockerfile sem o ARG do Pixel,
+# build-arg ignorado em silêncio pelo Docker) já apagou o Pixel/CAPI de
+# produção uma vez (2026-12-09) sem nenhum erro visível — ver
+# docs/HANDOFF-MIGRACAO-VPS.md.
 #
 # Secrets necessários (Settings → Secrets and variables → Actions):
 # MARIAFLOR_SSH_HOST, MARIAFLOR_SSH_USER, MARIAFLOR_SSH_KEY,
@@ -18,19 +33,29 @@
 # e só é usado pra autenticar no ghcr.io durante a própria execução do
 # job de deploy — nunca fica salvo na VPS.
 #
-# Credenciais do app (SUPABASE_SERVICE_ROLE_KEY etc.) continuam só no
-# .env.mariaflor da VPS — este pipeline nunca lê nem escreve esse arquivo,
-# só troca a imagem do serviço "web".
+# Credenciais do app (SUPABASE_SERVICE_ROLE_KEY, META_CONVERSIONS_API_TOKEN
+# etc.) continuam só no .env.mariaflor da VPS — este pipeline nunca lê nem
+# escreve esse arquivo, só troca a imagem do serviço "web".
 
 name: Deploy Maria Flor (VPS - Produção)
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       reuse_image_sha:
         description: "SHA de uma imagem ja publicada no ghcr.io pra reusar (pula build/push) - vazio = builda do commit atual"
         required: false
         default: ""
+
+# Impede deploys simultaneos: uma segunda execucao (push ou manual) enquanto
+# a primeira ainda roda FICA NA FILA em vez de correr em paralelo contra o
+# mesmo container "web" - cancel-in-progress:false pra nunca cancelar um
+# deploy ja em andamento (so engloba a proxima execucao apos ele terminar).
+concurrency:
+  group: deploy-mariaflor-vps-producao
+  cancel-in-progress: false
 
 # Sem isso, GITHUB_TOKEN só tem permissao de leitura por padrao (config
 # atual do repositorio) e o push pro ghcr.io falha com "installation not
@@ -67,6 +92,7 @@ jobs:
           # de GitHub Variables já usado no build-arg do Docker, abaixo.
           NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
           NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+          NEXT_PUBLIC_META_PIXEL_ID: ${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}
 
       - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
         id: vars
@@ -79,20 +105,46 @@ jobs:
           OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           echo "image=ghcr.io/${OWNER_LOWER}/${IMAGE_NAME}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
-      - name: Build e push da imagem Docker
+      - name: Build da imagem Docker
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           # NEXT_PUBLIC_* sao inlinados no bundle do navegador em build time
           # (ver Dockerfile.web) - sem esses build-args a imagem builda "com
-          # sucesso" mas serve 500 na home real (confirmado ao vivo nesta
-          # sessao). Valores vem de GitHub Variables (nao-secretas, de
-          # proposito - sao publicas no bundle), sempre do dominio OFICIAL
-          # de producao (www.modamariaflor.com.br) - nunca do Supabase
+          # sucesso" mas serve 500 na home real, ou sobe sem Pixel/CAPI,
+          # sem nenhum erro visivel (confirmado ao vivo nesta sessao, 2x).
+          # Valores vem de GitHub Variables (nao-secretas, de proposito -
+          # sao publicas no bundle), sempre do dominio OFICIAL de producao
+          # (www.modamariaflor.com.br) e do Pixel real - nunca do Supabase
           # Cloud nem do antigo dominio de homologacao.
           docker build -f infra/mariaflor-vps/Dockerfile.web \
             --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
             --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
+            --build-arg NEXT_PUBLIC_META_PIXEL_ID="${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}" \
             -t "${{ steps.vars.outputs.image }}" .
+
+      - name: Gate - Pixel precisa estar presente no bundle compilado
+        run: |
+          # Trava ANTES do push/deploy: se o build-arg acima foi ignorado
+          # em silencio (ex: Dockerfile desatualizado sem o ARG do Pixel -
+          # ja aconteceu de verdade em produção em 2026-12-09, derrubando
+          # Pixel e CAPI juntos sem nenhum erro de build) o job falha aqui,
+          # a imagem quebrada nunca chega no ghcr.io nem na VPS.
+          PIXEL_ID="${{ vars.NEXT_PUBLIC_META_PIXEL_ID }}"
+          if [ -z "$PIXEL_ID" ]; then
+            echo "ERRO: a variavel NEXT_PUBLIC_META_PIXEL_ID nao esta configurada (Settings > Secrets and variables > Actions > Variables)." >&2
+            exit 1
+          fi
+          CID=$(docker create "${{ steps.vars.outputs.image }}")
+          docker cp "$CID:/app/.next/static" ./static-check
+          docker rm -f "$CID" >/dev/null
+          if ! grep -rq "$PIXEL_ID" ./static-check; then
+            echo "ERRO: Pixel ID '$PIXEL_ID' ausente no bundle .next/static compilado. Build bloqueado - nenhuma imagem quebrada sera publicada." >&2
+            exit 1
+          fi
+          echo "OK: Pixel ID presente no bundle compilado."
+
+      - name: Push da imagem Docker pro ghcr.io
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           docker push "${{ steps.vars.outputs.image }}"
 
   deploy:

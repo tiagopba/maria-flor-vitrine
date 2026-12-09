@@ -1,0 +1,76 @@
+# Arquivo de produção — publica www.modamariaflor.com.br (+ redirect do
+# apex modamariaflor.com.br, replicando o que já existe hoje na Vercel:
+# ver `list_project_domains`, apex -> www, 301) na mesma stack que já
+# serve homolog-mariaflor.modamariaflor.com.br.
+#
+# Diferenças deliberadas em relação a mariaflor-homolog.caddy (vivo em
+# /root/DeskcommCRM/caddy-sites/, confirmado em 2026-12-07):
+#   - Domínio oficial em vez do subdomínio de homolog.
+#   - SEM o bloco `@bloqueado not remote_ip ...` (produção precisa ser
+#     pública) — isso também É a remoção do "noindex" (ver
+#     docs/plano-corte-definitivo.md §3.1.1: não existe toggle de noindex
+#     separado no app, só esse allowlist).
+#   - SEM o header `X-Robots-Tag: noindex, nofollow`.
+#   - Inclui desde o início a correção do Realtime já validada em homolog
+#     (`handle` + `uri replace /realtime/v1/ /socket/ 1` + `header_up Host
+#     realtime-dev`), em vez de aplicar depois.
+#   - HTTPS automático via Caddy (Let's Encrypt), mesmo mecanismo do
+#     Caddyfile base (bloco `{ email {$ACME_EMAIL} }`) — nenhuma config
+#     manual de certificado. A emissão real do certificado só acontece
+#     quando o DNS oficial apontar pra esta VPS (ACME precisa resolver o
+#     domínio); até lá, Caddy só tenta e falha silenciosamente em
+#     segundo plano (comportamento normal, não afeta DeskComm nem o
+#     homolog). Por isso é seguro aplicar este arquivo DIAS ANTES do
+#     corte de DNS: no instante em que o DNS resolver pra cá, o
+#     certificado é emitido quase imediatamente, sem passo manual.
+#
+# Homolog (mariaflor-homolog.caddy) continua existindo e intocado — as
+# duas rotas coexistem na mesma instância do Caddy (import /etc/caddy/sites/*.caddy),
+# até decisão em contrário do usuário.
+#
+# Uso (como root, na VPS) — ver criar-caddy-producao.sh (mesmo
+# mecanismo de backup+validação+reload sem downtime dos scripts
+# anteriores, nunca um restart).
+
+modamariaflor.com.br {
+    redir https://www.modamariaflor.com.br{uri} permanent
+}
+
+www.modamariaflor.com.br {
+    encode gzip
+
+    route {
+        @storage_publico {
+            method GET HEAD
+            path /storage/v1/object/public/products/* /storage/v1/object/public/categories/* /storage/v1/object/public/institutional/*
+        }
+
+        handle @storage_publico {
+            uri strip_prefix /storage/v1
+            reverse_proxy mariaflor-storage:5000
+        }
+
+        handle_path /auth/v1/* {
+            reverse_proxy mariaflor-auth:9999
+        }
+
+        handle_path /rest/v1/* {
+            reverse_proxy mariaflor-rest:3000
+        }
+
+        handle_path /storage/v1/* {
+            reverse_proxy mariaflor-storage:5000
+        }
+
+        handle /realtime/v1/* {
+            uri replace /realtime/v1/ /socket/ 1
+            reverse_proxy mariaflor-realtime:4000 {
+                header_up Host realtime-dev
+            }
+        }
+
+        handle {
+            reverse_proxy mariaflor-web:3000
+        }
+    }
+}
