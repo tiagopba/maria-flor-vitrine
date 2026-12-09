@@ -4,10 +4,16 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabaseHostname = supabaseUrl ? new URL(supabaseUrl).hostname : undefined;
 
 const nextConfig: NextConfig = {
-  // Só usado no build da imagem Docker da VPS (infra/mariaflor-vps/) — a
-  // Vercel ignora esta opção e usa seu próprio pipeline de build, sem
-  // nenhum efeito na vitrine em produção enquanto ela continuar lá.
-  output: "standalone",
+  // Só pro build da imagem Docker da VPS (infra/mariaflor-vps/). A Vercel
+  // NÃO ignora esta opção — comprovado ao vivo (deploy de preview do PR
+  // #12, run dpl_8DRX8CDxSKRFox9NGYPczJHcatPZ): com "standalone" sempre
+  // ativo, o "vercel build" quebra com "ENOENT .next/next-server.js.nft.json",
+  // porque o Next.js para de gerar os arquivos de trace que o empacotamento
+  // de Lambda da Vercel espera. `VERCEL` é setada automaticamente pela
+  // Vercel em todo build (nunca no GitHub Actions nem no build local do
+  // Dockerfile.web) — por isso essa é a forma correta de ligar a opção só
+  // fora da Vercel, em vez de assumir que ela seria ignorada.
+  output: process.env.VERCEL ? undefined : "standalone",
   experimental: {
     serverActions: {
       // Faturamento e Envios envia 2 PDFs (até 2MB cada) numa Server Action —

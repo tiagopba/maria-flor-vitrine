@@ -1,12 +1,16 @@
-# Pipeline ATIVO, mas só para o ambiente de HOMOLOGAÇÃO da VPS própria
-# (/home/mariaflor-deploy/mariaflor — o único ambiente que existe hoje
-# nessa VPS; produção continua inteiramente em Vercel/Supabase Cloud e
-# não é afetada por este arquivo). Disparo exclusivamente manual
-# (workflow_dispatch) — nenhum push aciona deploy automaticamente, e
-# nada aqui altera DNS oficial, cancela Vercel/Supabase Cloud ou toca no
-# DeskComm (outro docker-compose, outra pasta, outro host). Build
-# acontece aqui (GitHub Actions), nunca na VPS, por pedido explícito do
-# usuário.
+# Pipeline ATIVO — deploy de PRODUÇÃO (/home/mariaflor-deploy/mariaflor
+# na VPS própria). Esse mesmo diretório/VPS foi promovido de homologação
+# para produção oficial em 2026-12-07 (corte definitivo Vercel/Supabase
+# Cloud -> self-host); Vercel/Supabase Cloud ficam só como contingência
+# por 7 dias, pausados, não recebendo mais tráfego real. As variáveis
+# NEXT_PUBLIC_SUPABASE_URL/ANON_KEY abaixo (GitHub Variables, não-secretas
+# de propósito) já apontam para o domínio oficial www.modamariaflor.com.br
+# — mantenha-as assim; nunca volte a apontar para o antigo domínio de
+# homologação. Disparo exclusivamente manual (workflow_dispatch) — nenhum
+# push aciona deploy automaticamente. Build acontece aqui (GitHub
+# Actions), nunca na VPS, por pedido explícito do usuário. Nada aqui
+# altera DNS oficial, cancela Vercel/Supabase Cloud ou toca no DeskComm
+# (outro docker-compose, outra pasta, outro host).
 #
 # Secrets necessários (Settings → Secrets and variables → Actions):
 # MARIAFLOR_SSH_HOST, MARIAFLOR_SSH_USER, MARIAFLOR_SSH_KEY,
@@ -18,7 +22,7 @@
 # .env.mariaflor da VPS — este pipeline nunca lê nem escreve esse arquivo,
 # só troca a imagem do serviço "web".
 
-name: Deploy Maria Flor (VPS - Homologação)
+name: Deploy Maria Flor (VPS - Produção)
 
 on:
   workflow_dispatch:
@@ -56,6 +60,13 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+        env:
+          # Sem isso, "next build" quebra ao prerenderizar qualquer página
+          # pública que leia o catálogo (ex: /novidades) com "Variável de
+          # ambiente NEXT_PUBLIC_SUPABASE_URL não configurada" - mesmo par
+          # de GitHub Variables já usado no build-arg do Docker, abaixo.
+          NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
 
       - name: Define tag da imagem (owner em minúsculas — exigência do ghcr.io)
         id: vars
@@ -75,8 +86,9 @@ jobs:
           # (ver Dockerfile.web) - sem esses build-args a imagem builda "com
           # sucesso" mas serve 500 na home real (confirmado ao vivo nesta
           # sessao). Valores vem de GitHub Variables (nao-secretas, de
-          # proposito - sao publicas no bundle), sempre do Supabase
-          # self-hosted de homologacao, nunca do Supabase Cloud.
+          # proposito - sao publicas no bundle), sempre do dominio OFICIAL
+          # de producao (www.modamariaflor.com.br) - nunca do Supabase
+          # Cloud nem do antigo dominio de homologacao.
           docker build -f infra/mariaflor-vps/Dockerfile.web \
             --build-arg NEXT_PUBLIC_SUPABASE_URL="${{ vars.NEXT_PUBLIC_SUPABASE_URL }}" \
             --build-arg NEXT_PUBLIC_SUPABASE_ANON_KEY="${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY }}" \
