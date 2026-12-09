@@ -1,6 +1,11 @@
 #!/bin/sh
-# Builda ANTECIPADAMENTE a imagem web de produção (tag local
-# "mariaflor-web:producao"), pra não gastar tempo de build durante a
+# EMERGENCIA/FALLBACK MANUAL — desde que o workflow
+# .github/workflows/deploy-mariaflor-vps.yml builda em GitHub Actions e
+# publica em ghcr.io (deploy automático a cada push em "main", ou manual
+# via workflow_dispatch), este script NÃO é mais o caminho normal de
+# deploy. Use-o só se o GitHub Actions estiver indisponível ou numa
+# emergência que exija buildar direto na VPS. Builda a imagem web local
+# (tag "mariaflor-web:producao"), pra não gastar tempo de build durante a
 # janela de manutenção do corte. Não recria nenhum container, não altera
 # .env.mariaflor, não afeta o homolog em funcionamento — só builda e
 # deixa a imagem pronta, parada, esperando promover-producao.sh (que só

@@ -328,11 +328,88 @@ de DNS primeiro** (`nslookup <dominio> 8.8.8.8` vs. resolvedor local, ou
 hipótese de código/GRANT/RLS — evita horas de diagnóstico server-side
 sobre um sintoma puramente client-side de cache de DNS.
 
-**Pendência identificada, não resolvida nesta sessão:** o único workflow
-de deploy (`.github/workflows/deploy-mariaflor-vps.yml`) é **disparo
-manual** (`workflow_dispatch`), não automático em push/merge, e seus
-comentários de cabeçalho ainda descrevem o ambiente da VPS como
-"homologação" com produção "inteiramente em Vercel/Supabase Cloud" — texto
-desatualizado em relação ao corte já realizado. Avaliar com o usuário se
-isso deve mudar (deploy automático em `main` + atualização dos comentários)
-antes de considerar a migração formalmente encerrada.
+**Pendência identificada nesta sessão:** o único workflow de deploy
+(`.github/workflows/deploy-mariaflor-vps.yml`) era disparo manual
+(`workflow_dispatch`), não automático em push/merge, e seus comentários de
+cabeçalho ainda descreviam o ambiente da VPS como "homologação". **Resolvida
+no mesmo dia — ver §12.**
+
+## 11. Incidente Pixel/CAPI pós-corte (2026-12-09) — causa raiz: Dockerfile desatualizado fora do Git
+
+**Contexto:** após o corte de produção, o Pixel Meta (`820647316924811`) e a
+Conversions API pararam de disparar — confirmado que funcionavam antes da
+migração (Vercel).
+
+**Causa raiz confirmada:** `/home/mariaflor-deploy/mariaflor/app/Dockerfile`
+na VPS é uma cópia manual (scp), **não rastreada no Git**, que ficou
+desatualizada em relação ao `infra/mariaflor-vps/Dockerfile.web` canônico —
+faltavam as linhas `ARG NEXT_PUBLIC_META_PIXEL_ID` / `ENV
+NEXT_PUBLIC_META_PIXEL_ID=${NEXT_PUBLIC_META_PIXEL_ID}` (adicionadas ao
+arquivo do Git no commit `2c3e264`, nunca sincronizadas pra VPS). O Docker
+**ignora em silêncio** um `--build-arg` sem `ARG` correspondente no
+Dockerfile (nenhum erro, nenhum warning no log padrão) — então o Pixel ID
+nunca foi inlinado em nenhum build de produção desde o corte, quebrando ao
+mesmo tempo o Pixel do navegador (`MetaPixel.tsx` retorna `null` sem
+`pixelId`) e a CAPI server-side (`sendCapiEvent` sai sem fazer nada sem
+`pixelId`) — mesmo mecanismo, duas superfícies.
+
+**Resolução:**
+1. `infra/mariaflor-vps/Dockerfile.web` (correto, do Git) copiado por cima do
+   `app/Dockerfile` divergente da VPS; imagem rebuildada; container
+   recriado.
+2. Comprovação real, não assumida: Pixel ID confirmado no bundle compilado
+   (`.next/static`); `window.fbq` ativo e tag de config do Facebook com o ID
+   correto injetada no DOM real; eventos `ViewContent` e `Lead` confirmados
+   **aceitos pela própria Meta** (HTTP 200, `events_received:1`,
+   `fbtrace_id` real) via log de diagnóstico temporário, depois revertido e
+   confirmado ausente da imagem final.
+3. Guarda permanente em `infra/mariaflor-vps/preparar-imagem-producao.sh`:
+   falha alto, antes do build, se `app/Dockerfile` não declarar o `ARG` do
+   Pixel.
+4. Correção estrutural definitiva: ver §12 — com o build passando a
+   acontecer só no GitHub Actions (nunca lendo o `app/Dockerfile` da VPS),
+   essa classe de divergência fica estruturalmente impossível no caminho
+   normal de deploy.
+
+**Nenhum Pixel novo foi criado, nenhuma campanha/catálogo alterado, nenhum
+evento duplicado** — o `event_id` de dedupe já existia e não foi tocado.
+
+## 12. CI/CD definitivo de produção (2026-12-09)
+
+**Autorizado pelo usuário** a configurar o pipeline definitivo, reaproveitando
+o workflow e os secrets já existentes (`deploy-mariaflor-vps.yml`, que já
+tinha build no GitHub Actions + push pro ghcr.io + deploy via SSH +
+healthcheck + rollback automático desde a fase de homologação).
+
+**Mudanças feitas:**
+- **Gatilho automático**: `on: push: branches: [main]`, mantendo também
+  `workflow_dispatch` manual. Só `main` vira produção.
+- **Concorrência**: `concurrency: group: deploy-mariaflor-vps-producao,
+  cancel-in-progress: false` — uma segunda execução (push ou manual) espera
+  a primeira terminar em vez de rodar em paralelo contra o mesmo container.
+- **Build-arg do Pixel** (`NEXT_PUBLIC_META_PIXEL_ID`) adicionado ao `docker
+  build` e ao `npm run build` de validação — faltava antes (causa raiz do
+  §11).
+- **Gate do Pixel**: novo passo entre o build e o push que extrai
+  `.next/static` da imagem recém-buildada e falha o job (antes de publicar
+  no ghcr.io ou disparar o deploy) se o Pixel ID não estiver presente —
+  impede a regressão do §11 de se repetir silenciosamente.
+- **Token CAPI preservado**: `META_CONVERSIONS_API_TOKEN` nunca entra no
+  pipeline — continua só no `.env.mariaflor` da VPS, como antes.
+- **Healthcheck + rollback automático**: já existiam, mantidos sem alteração
+  de lógica (deploy via SSH testa `/api/health`, `/api/ready` e a home real;
+  reverte pra imagem anterior se não ficar saudável em ~100s).
+- **Comentários de cabeçalho** reescritos — não descrevem mais o ambiente
+  como "homologação" nem "produção continua em Vercel".
+- **GitHub Variable nova**: `NEXT_PUBLIC_META_PIXEL_ID=820647316924811`
+  (pública de propósito — mesmo valor já exposto no bundle do navegador).
+- **Script manual** (`preparar-imagem-producao.sh`) marcado como
+  fallback/emergência — o caminho normal agora é o GitHub Actions, que nunca
+  lê o `app/Dockerfile` fora do Git da VPS, eliminando a dependência
+  estrutural que causou o §11.
+- **PR #3** (`feat/mariaflor-vps-migration` → `main`, com toda a migração e
+  a correção do Pixel) resolvido/mergeado pra `main` ser de fato a versão
+  definitiva de produção antes de ligar o deploy automático nela.
+
+**Preservados sem alteração:** banco, volumes, Storage, Caddy, DeskComm
+(outro docker-compose/host, nunca tocado por este pipeline).
